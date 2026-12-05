@@ -17,6 +17,7 @@
 
 #include <cxxabi.h>
 #include <pthread.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <spdlog/details/fmt_helper.h>
@@ -59,6 +60,236 @@ std::string thread_name_for(std::size_t tid) {
   }
   g_thread_names.emplace(tid, name);
   return name;
+}
+
+// ---- redaction ------------------------------------------------------------
+
+constexpr std::string_view kMask = "***";
+
+char lower_ascii(char c) {
+  return static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+}
+
+bool iequals(std::string_view a, std::string_view b) {
+  return a.size() == b.size() &&
+         std::equal(a.begin(), a.end(), b.begin(),
+                    [](char x, char y) { return lower_ascii(x) == lower_ascii(y); });
+}
+
+std::size_t ifind(std::string_view haystack, std::string_view needle,
+                  std::size_t from = 0) {
+  if (needle.size() > haystack.size()) {
+    return std::string_view::npos;
+  }
+  for (std::size_t i = from; i + needle.size() <= haystack.size(); ++i) {
+    if (iequals(haystack.substr(i, needle.size()), needle)) {
+      return i;
+    }
+  }
+  return std::string_view::npos;
+}
+
+bool is_scheme_char(char c) {
+  return std::isalnum(static_cast<unsigned char>(c)) || c == '+' || c == '-' ||
+         c == '.';
+}
+
+bool ends_url(char c) {
+  return std::isspace(static_cast<unsigned char>(c)) ||
+         std::iscntrl(static_cast<unsigned char>(c)) || c == '"' || c == '\'' ||
+         c == '<' || c == '>' || c == '`';
+}
+
+/** Masks "k=v" values in a query string (without the leading '?'). */
+std::string redact_query(std::string_view query) {
+  std::string out;
+  std::size_t pos = 0;
+  while (true) {
+    const std::size_t amp = query.find_first_of("&;", pos);
+    const std::string_view param = query.substr(
+        pos, amp == std::string_view::npos ? std::string_view::npos : amp - pos);
+    const std::size_t eq = param.find('=');
+    if (eq != std::string_view::npos && eq + 1 < param.size()) {
+      out.append(param.substr(0, eq + 1));
+      out.append(kMask);
+    } else {
+      out.append(param);
+    }
+    if (amp == std::string_view::npos) {
+      break;
+    }
+    out.push_back(query[amp]);
+    pos = amp + 1;
+  }
+  return out;
+}
+
+/** Masks USER/PASS in Xtream-style paths: /live|movie|series|timeshift/USER/PASS/... */
+std::string redact_path(std::string_view path) {
+  std::vector<std::string_view> segments;
+  std::size_t pos = 0;
+  while (pos <= path.size()) {
+    const std::size_t slash = path.find('/', pos);
+    segments.push_back(path.substr(
+        pos, slash == std::string_view::npos ? std::string_view::npos : slash - pos));
+    if (slash == std::string_view::npos) {
+      break;
+    }
+    pos = slash + 1;
+  }
+  // segments[0] is empty (path starts with '/').
+  if (segments.size() < 5 || !segments[0].empty()) {
+    return std::string(path);
+  }
+  const std::string_view kind = segments[1];
+  if (!iequals(kind, "live") && !iequals(kind, "movie") &&
+      !iequals(kind, "series") && !iequals(kind, "timeshift")) {
+    return std::string(path);
+  }
+  segments[2] = kMask;
+  segments[3] = kMask;
+  std::string out;
+  for (std::size_t i = 0; i < segments.size(); ++i) {
+    if (i > 0) {
+      out.push_back('/');
+    }
+    out.append(segments[i]);
+  }
+  return out;
+}
+
+/** `url` is "scheme://..." with no surrounding text. */
+std::string redact_url(std::string_view url) {
+  const std::size_t sep = url.find("://");
+  const std::size_t auth_start = sep + 3;
+  std::size_t auth_end = url.find_first_of("/?#", auth_start);
+  if (auth_end == std::string_view::npos) {
+    auth_end = url.size();
+  }
+  std::string out(url.substr(0, auth_start));
+  const std::string_view authority = url.substr(auth_start, auth_end - auth_start);
+  const std::size_t at = authority.rfind('@');
+  if (at != std::string_view::npos) {
+    out.append(kMask);
+    out.append(authority.substr(at));
+  } else {
+    out.append(authority);
+  }
+
+  std::string_view rest = url.substr(auth_end);
+  std::string_view fragment;
+  if (const std::size_t hash = rest.find('#'); hash != std::string_view::npos) {
+    fragment = rest.substr(hash);
+    rest = rest.substr(0, hash);
+  }
+  std::string_view query;
+  bool has_query = false;
+  if (const std::size_t q = rest.find('?'); q != std::string_view::npos) {
+    query = rest.substr(q + 1);
+    rest = rest.substr(0, q);
+    has_query = true;
+  }
+  out.append(redact_path(rest));
+  if (has_query) {
+    out.push_back('?');
+    out.append(redact_query(query));
+  }
+  if (fragment.size() > 1) {
+    out.push_back('#');
+    out.append(kMask);
+  } else {
+    out.append(fragment);
+  }
+  return out;
+}
+
+std::string redact_urls(std::string_view text) {
+  std::string out;
+  std::size_t pos = 0;
+  std::size_t sep;
+  while ((sep = text.find("://", pos)) != std::string_view::npos) {
+    std::size_t start = sep;
+    while (start > pos && is_scheme_char(text[start - 1])) {
+      --start;
+    }
+    if (start == sep) {  // no scheme: not a URL
+      out.append(text.substr(pos, sep + 3 - pos));
+      pos = sep + 3;
+      continue;
+    }
+    std::size_t end = sep + 3;
+    while (end < text.size() && !ends_url(text[end])) {
+      ++end;
+    }
+    out.append(text.substr(pos, start - pos));
+    out.append(redact_url(text.substr(start, end - start)));
+    pos = end;
+  }
+  out.append(text.substr(pos));
+  return out;
+}
+
+constexpr std::string_view kSecretHeaders[] = {
+    "proxy-authorization", "authorization", "set-cookie", "cookie"};
+
+/** Masks the values of credential-bearing HTTP headers (to end of line). */
+std::string redact_headers(std::string_view text) {
+  std::string out;
+  std::size_t pos = 0;
+  while (pos < text.size()) {
+    // Earliest header name that starts a token and is followed by ':'.
+    std::size_t best = std::string_view::npos;
+    std::size_t value_start = 0;
+    for (const auto name : kSecretHeaders) {
+      std::size_t hit = pos;
+      while ((hit = ifind(text, name, hit)) != std::string_view::npos) {
+        const bool token_start =
+            hit == 0 || !(std::isalnum(static_cast<unsigned char>(text[hit - 1])) ||
+                          text[hit - 1] == '-' || text[hit - 1] == '_');
+        std::size_t colon = hit + name.size();
+        while (colon < text.size() && text[colon] == ' ') {
+          ++colon;
+        }
+        if (token_start && colon < text.size() && text[colon] == ':') {
+          if (hit < best) {
+            best = hit;
+            value_start = colon + 1;
+          }
+          break;
+        }
+        ++hit;
+      }
+    }
+    if (best == std::string_view::npos) {
+      break;
+    }
+    while (value_start < text.size() && text[value_start] == ' ') {
+      ++value_start;
+    }
+    std::size_t line_end = text.find_first_of("\r\n", value_start);
+    if (line_end == std::string_view::npos) {
+      line_end = text.size();
+    }
+    out.append(text.substr(pos, value_start - pos));
+    if (line_end > value_start) {
+      out.append(kMask);
+    }
+    pos = line_end;
+  }
+  out.append(text.substr(std::min(pos, text.size())));
+  return out;
+}
+
+/** Cheap pre-check so ordinary messages are not copied. */
+bool may_hold_secret(std::string_view text) {
+  if (text.find("://") != std::string_view::npos) {
+    return true;
+  }
+  if (text.find(':') == std::string_view::npos) {
+    return false;
+  }
+  return ifind(text, "authorization") != std::string_view::npos ||
+         ifind(text, "cookie") != std::string_view::npos;
 }
 
 // ---- pattern flags --------------------------------------------------------
@@ -167,6 +398,28 @@ class Router final : public spdlog::sinks::base_sink<std::mutex> {
 
  protected:
   void sink_it_(const spdlog::details::log_msg& msg) override {
+    // Scrub before anything is buffered, kept for the backtrace or written.
+    const std::string_view payload(msg.payload.data(), msg.payload.size());
+    if (may_hold_secret(payload)) {
+      const std::string scrubbed = redact(payload);
+      if (scrubbed != payload) {
+        spdlog::details::log_msg copy = msg;
+        copy.payload = spdlog::string_view_t(scrubbed.data(), scrubbed.size());
+        accept(copy);
+        return;
+      }
+    }
+    accept(msg);
+  }
+
+  void flush_() override {
+    for (auto& out : outputs_) {
+      out->flush();
+    }
+  }
+
+ private:
+  void accept(const spdlog::details::log_msg& msg) {
     if (!started_) {
       pending_.emplace_back(msg);
       if (pending_.size() > kMaxPending) {
@@ -177,13 +430,6 @@ class Router final : public spdlog::sinks::base_sink<std::mutex> {
     route(msg);
   }
 
-  void flush_() override {
-    for (auto& out : outputs_) {
-      out->flush();
-    }
-  }
-
- private:
   void route(const spdlog::details::log_msg& msg) {
     const std::string_view name(msg.logger_name.data(), msg.logger_name.size());
     if (msg.level < thresholds_.for_component(name)) {
@@ -391,9 +637,16 @@ void init(const Config& config) {
 
   if (config.file_enabled) {
     try {
+      // Owner-only: logs name channels and devices, even with URLs redacted.
+      spdlog::file_event_handlers handlers;
+      handlers.after_open = [](const spdlog::filename_t&, std::FILE* fp) {
+        if (fp) {
+          fchmod(fileno(fp), 0600);
+        }
+      };
       auto sink = std::make_shared<spdlog::sinks::rotating_file_sink_mt>(
           file.string(), config.max_file_bytes,
-          std::max<std::size_t>(config.max_files, 1));
+          std::max<std::size_t>(config.max_files, 1), false, handlers);
       sink->set_formatter(make_formatter(kFilePattern));
       outputs.push_back(std::move(sink));
     } catch (const std::exception& exc) {
@@ -483,6 +736,10 @@ fs::path file_path() {
 }
 
 // ---- helpers --------------------------------------------------------------
+
+std::string redact(std::string_view text) {
+  return redact_headers(redact_urls(text));
+}
 
 std::string describe(const std::exception& exc) {
   const char* mangled = typeid(exc).name();

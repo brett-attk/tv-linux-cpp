@@ -115,6 +115,17 @@ void set_level(std::string_view component, Level level);
 /** Path of the active log file (Paths::log_file() before init). */
 fs::path file_path();
 
+/**
+ * Masks credentials in free text. Every logged message passes through this
+ * before it is buffered, kept for the backtrace or written, so call sites
+ * (and libmpv/libcurl/GLib output) may log URLs as-is. For each URL it masks
+ * userinfo (user:pass@), every query value, the fragment and the user/password
+ * path segments of Xtream-style IPTV URLs (/live/USER/PASS/...); it also masks
+ * the value of Authorization, Proxy-Authorization, Cookie and Set-Cookie
+ * headers. Replaced text becomes "***".
+ */
+std::string redact(std::string_view text);
+
 /** "message [exception type]" with the type name demangled. */
 std::string describe(const std::exception& exc);
 

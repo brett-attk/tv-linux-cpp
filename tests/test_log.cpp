@@ -217,6 +217,11 @@ TEST_CASE("log file rotates at the size limit", "[log]") {
   REQUIRE(fs::exists(tmp / "tv-cpp.2.log"));
   REQUIRE_FALSE(fs::exists(tmp / "tv-cpp.3.log"));
   REQUIRE(fs::file_size(tmp / "tv-cpp.1.log") <= 2048);
+  for (const char* name : {"tv-cpp.log", "tv-cpp.1.log"}) {
+    const auto perms = fs::status(tmp / name).permissions();
+    REQUIRE((perms & (fs::perms::group_all | fs::perms::others_all)) ==
+            fs::perms::none);
+  }
   fs::remove_all(tmp);
 }
 
@@ -254,4 +259,67 @@ TEST_CASE("glib levels map to ours", "[log]") {
   REQUIRE(tvlog::level_from_glib(tvlog::kGlibLevelDebug) == Level::debug);
   // Fatal flag bits ride along with the level bit.
   REQUIRE(tvlog::level_from_glib(tvlog::kGlibLevelWarning | 1u) == Level::warn);
+}
+
+TEST_CASE("redact masks credentials in URLs", "[log][redact]") {
+  using tvlog::redact;
+  // userinfo
+  REQUIRE(redact("GET http://admin:hunter2@10.0.0.5/lineup.json (timeout 5s)") ==
+          "GET http://***@10.0.0.5/lineup.json (timeout 5s)");
+  REQUIRE(redact("rtsp://user@cam.local:554/stream") ==
+          "rtsp://***@cam.local:554/stream");
+  // query values; bare flags kept
+  REQUIRE(redact("https://tv.example/play.m3u8?token=abc123&ch=5&tuning") ==
+          "https://tv.example/play.m3u8?token=***&ch=***&tuning");
+  REQUIRE(redact("http://h/get.php?username=bob&password=pw&type=m3u") ==
+          "http://h/get.php?username=***&password=***&type=***");
+  // fragment
+  REQUIRE(redact("https://h/p#access_token=xyz") == "https://h/p#***");
+  // Xtream-style path credentials
+  REQUIRE(redact("http://iptv.example:8080/live/bob/s3cret/1234.ts") ==
+          "http://iptv.example:8080/live/***/***/1234.ts");
+  REQUIRE(redact("http://iptv.example/timeshift/bob/s3cret/60/2026-01-01/7.ts") ==
+          "http://iptv.example/timeshift/***/***/60/2026-01-01/7.ts");
+  // ordinary URLs and text are untouched
+  REQUIRE(redact("Fetched 12 channel(s) from http://192.168.1.50/lineup.json") ==
+          "Fetched 12 channel(s) from http://192.168.1.50/lineup.json");
+  REQUIRE(redact("http://192.168.1.50:5004/auto/v5.1") ==
+          "http://192.168.1.50:5004/auto/v5.1");
+  REQUIRE(redact("ratio 16:9, path a://b") == "ratio 16:9, path a://b");
+  // several URLs in one message, quoted
+  REQUIRE(redact("'http://a:b@x/' -> \"http://y/?k=v\"") ==
+          "'http://***@x/' -> \"http://y/?k=***\"");
+}
+
+TEST_CASE("redact masks credential headers", "[log][redact]") {
+  using tvlog::redact;
+  REQUIRE(redact("> Authorization: Basic YWRtaW46aHVudGVyMg==") ==
+          "> Authorization: ***");
+  REQUIRE(redact("> proxy-authorization:Bearer t0k") ==
+          "> proxy-authorization:***");
+  REQUIRE(redact("< Set-Cookie: sid=abc; Path=/\n> Cookie: sid=abc") ==
+          "< Set-Cookie: ***\n> Cookie: ***");
+  REQUIRE(redact("> Accept: application/json") == "> Accept: application/json");
+  REQUIRE(redact("cookie jar is empty") == "cookie jar is empty");
+}
+
+TEST_CASE("logged messages are redacted everywhere", "[log][redact]") {
+  Capture cap({Level::info});
+  TV_LOG_DEBUG("net", "GET {}", "http://u:SECRET-A@h/x?token=SECRET-B");
+  TV_LOG_INFO("libmpv", "cplayer: Playing: {}", "http://h/live/bob/SECRET-C/1.ts");
+  TV_LOG_ERROR("net", "failed {}", "http://u:SECRET-D@h/");
+  const std::string text = cap.text();
+  // The debug line only reaches the output through the error backtrace.
+  REQUIRE(contains(text, "GET http://***@h/x?token=***"));
+  REQUIRE(contains(text, "Playing: http://h/live/***/***/1.ts"));
+  REQUIRE(contains(text, "failed http://***@h/"));
+  REQUIRE_FALSE(contains(text, "SECRET"));
+}
+
+TEST_CASE("messages logged before init are redacted", "[log][redact]") {
+  tvlog::shutdown();
+  TV_LOG_WARN("app", "early http://u:early-secret@h/");
+  Capture cap;
+  REQUIRE_FALSE(contains(cap.text(), "early-secret"));
+  REQUIRE(contains(cap.text(), "early http://***@h/"));
 }
