@@ -19,6 +19,7 @@ void TvApplication::on_activate() {
   if (!window_) {
     window_ = std::make_unique<MainWindow>();
     add_window(*window_);
+    window_->show_all();
   }
   window_->present();
 }

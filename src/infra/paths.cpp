@@ -34,7 +34,11 @@ fs::path Paths::settings_file() {
   return config_dir() / "settings.json";
 }
 
-fs::path Paths::error_log_file() {
+fs::path Paths::log_file() {
+  return state_dir() / "tv-cpp.log";
+}
+
+fs::path Paths::legacy_error_log_file() {
   return state_dir() / "error.log";
 }
 

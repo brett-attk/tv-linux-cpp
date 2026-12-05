@@ -7,5 +7,5 @@ Exec=tv-cpp
 Icon=tv-cpp
 Terminal=false
 Categories=AudioVideo;TV;Player;
-StartupNotify=true
+StartupNotify=false
 StartupWMClass=tv-cpp

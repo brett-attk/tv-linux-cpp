@@ -1,6 +1,6 @@
 #include "presenter/main_presenter.hpp"
 
-#include "infra/logging.hpp"
+#include "infra/log.hpp"
 #include "infra/perf.hpp"
 #include "model/persist.hpp"
 #include "view/dialogs.hpp"
@@ -46,11 +46,14 @@ MainPresenter::~MainPresenter() {
 void MainPresenter::on_video_realize() {
   auto gdk_window = window_.video_area().get_window();
   if (!gdk_window) {
-    log_error("Video area realized without a GDK window");
+    TV_LOG_ERROR(log::kPresenter, "Video area realized without a GDK window");
     return;
   }
 #ifdef GDK_WINDOWING_X11
   if (!GDK_IS_X11_WINDOW(gdk_window->gobj())) {
+    TV_LOG_ERROR(log::kPresenter,
+                 "Video area is not an X11 window; mpv cannot embed "
+                 "(GDK_BACKEND must be x11)");
     Glib::signal_idle().connect_once([this] {
       window_.show_error("Video embedding requires X11 (run via ./run.sh).");
     });
@@ -62,6 +65,7 @@ void MainPresenter::on_video_realize() {
   const int64_t wid = 0;
 #endif
   if (!wid) {
+    TV_LOG_ERROR(log::kPresenter, "Could not get X11 window id for video pane");
     Glib::signal_idle().connect_once([this] {
       window_.show_error("Could not get X11 window id for video pane.");
     });
@@ -70,15 +74,16 @@ void MainPresenter::on_video_realize() {
   try {
     player_.attach(wid);
   } catch (const std::exception& exc) {
-    log_exception(std::string("Failed to attach mpv: ") + exc.what());
+    TV_LOG_ERROR(log::kPresenter, "Failed to attach mpv: {}",
+                 log::describe(exc));
     Glib::signal_idle().connect_once([this, msg = std::string(exc.what())] {
       window_.show_error("Failed to embed mpv: " + msg + "\nDetails: " +
-                         log_path().string());
+                         log::file_path().string());
     });
     return;
   }
   player_ready_ = true;
-  log_info("mpv attached to wid=" + std::to_string(wid));
+  TV_LOG_DEBUG(log::kPresenter, "mpv attached to wid={}", wid);
   const auto channels = store_.list();
   if (!channels.empty()) {
     window_.channels().select(channels.front().id);
@@ -153,6 +158,10 @@ void MainPresenter::schedule_size_restore(std::pair<int, int> size,
 }
 
 void MainPresenter::play_channel(const Channel& channel) {
+  TV_LOG_INFO(log::kPresenter, "Playing channel '{}' ({})", channel.name,
+              channel.id);
+  TV_LOG_DEBUG(log::kPresenter, "Channel '{}' url={}", channel.name,
+               channel.url);
   const auto size = snapshot_window_size();
   current_ = channel;
   window_.controls().set_now_playing(channel.name);
@@ -165,6 +174,7 @@ void MainPresenter::play_channel(const Channel& channel) {
 }
 
 void MainPresenter::stop_playback() {
+  TV_LOG_INFO(log::kPresenter, "Stopping playback");
   const auto size = snapshot_window_size();
   current_.reset();
   window_.controls().set_now_playing(std::nullopt);
@@ -188,6 +198,8 @@ void MainPresenter::change_channel(int delta) {
   } else {
     current_id = channels.front().id;
   }
+  TV_LOG_DEBUG(log::kPresenter, "Change channel by {} from {}", delta,
+               current_id);
   if (auto neighbor = store_.neighbor(current_id, delta)) {
     play_channel(*neighbor);
   }
@@ -209,12 +221,15 @@ void MainPresenter::add_channel() {
     auto [channel, err] = try_store_write<Channel>(
         [&] { return store_.add(values->first, values->second); });
     if (err) {
-      log_error("Failed to save new channel: " + std::string(err->what()));
+      TV_LOG_ERROR(log::kPresenter, "Failed to save new channel: {}",
+                   err->what());
       window_.show_error("Could not save channel: " + std::string(err->what()) +
-                         "\nDetails: " + log_path().string());
+                         "\nDetails: " + log::file_path().string());
       break;
     }
     if (channel) {
+      TV_LOG_INFO(log::kPresenter, "Added channel '{}' ({})", channel->name,
+                  channel->id);
       reload_list(channel->id);
       play_channel(*channel);
     }
@@ -234,6 +249,7 @@ void MainPresenter::import_channels() {
                                                : std::vector<HdhrChannel>{};
   dialog.hide();
   if (selected.empty()) {
+    TV_LOG_DEBUG(log::kPresenter, "Import dialog closed without a selection");
     return;
   }
   auto [result, err] = try_store_write<std::string>([&] {
@@ -244,15 +260,16 @@ void MainPresenter::import_channels() {
     return id;
   });
   if (err) {
-    log_error("Failed while importing channels: " + std::string(err->what()));
+    TV_LOG_ERROR(log::kPresenter, "Failed while importing channels: {}",
+                 err->what());
     window_.show_error("Could not save imported channels: " +
                        std::string(err->what()) + "\nDetails: " +
-                       log_path().string());
+                       log::file_path().string());
     reload_list(std::nullopt);
     return;
   }
-  log_info("Imported " + std::to_string(selected.size()) +
-           " HDHomeRun channel(s)");
+  TV_LOG_INFO(log::kPresenter, "Imported {} HDHomeRun channel(s)",
+              selected.size());
   reload_list(result);
 }
 
@@ -281,12 +298,15 @@ void MainPresenter::edit_channel() {
       return *result;
     });
     if (err) {
-      log_error("Failed to save channel edits: " + std::string(err->what()));
+      TV_LOG_ERROR(log::kPresenter, "Failed to save channel edits: {}",
+                   err->what());
       window_.show_error("Could not save channel: " + std::string(err->what()) +
-                         "\nDetails: " + log_path().string());
+                         "\nDetails: " + log::file_path().string());
       break;
     }
     if (updated) {
+      TV_LOG_INFO(log::kPresenter, "Edited channel '{}' ({}){}", updated->name,
+                  updated->id, updated->url != old_url ? ", url changed" : "");
       reload_list(updated->id);
       if (current_ && current_->id == updated->id) {
         if (updated->url != old_url) {
@@ -318,12 +338,15 @@ void MainPresenter::toggle_favorite() {
     return *result;
   });
   if (err) {
-    log_error("Failed to save favorite state: " + std::string(err->what()));
+    TV_LOG_ERROR(log::kPresenter, "Failed to save favorite state: {}",
+                 err->what());
     window_.show_error("Could not save favorites: " + std::string(err->what()) +
-                       "\nDetails: " + log_path().string());
+                       "\nDetails: " + log::file_path().string());
     return;
   }
   if (updated) {
+    TV_LOG_DEBUG(log::kPresenter, "Channel {} favorite={}", updated->id,
+                 updated->favorite);
     reload_list(updated->id);
   }
 }
@@ -340,11 +363,13 @@ void MainPresenter::remove_channel() {
       try_store_write<bool>([&] { return store_.remove(channel_id); });
   (void)removed;
   if (err) {
-    log_error("Failed to remove channel: " + std::string(err->what()));
+    TV_LOG_ERROR(log::kPresenter, "Failed to remove channel: {}", err->what());
     window_.show_error("Could not remove channel: " + std::string(err->what()) +
-                       "\nDetails: " + log_path().string());
+                       "\nDetails: " + log::file_path().string());
     return;
   }
+  TV_LOG_INFO(log::kPresenter, "Removed channel '{}' ({})", channel->name,
+              channel_id);
   if (was_playing) {
     stop_playback();
   }
@@ -378,14 +403,16 @@ void MainPresenter::on_mute_key() {
 }
 
 void MainPresenter::osc_toggled(bool enabled) {
+  TV_LOG_DEBUG(log::kPresenter, "OSC {}", enabled ? "enabled" : "disabled");
   player_.set_osc_enabled(enabled);
   settings_.osc_enabled = enabled;
   try {
     settings_.save();
   } catch (const std::exception& exc) {
-    log_exception(std::string("Failed to persist OSC setting: ") + exc.what());
+    TV_LOG_ERROR(log::kPresenter, "Failed to persist OSC setting: {}",
+                 log::describe(exc));
     window_.show_error("Could not save settings: " + std::string(exc.what()) +
-                       "\nDetails: " + log_path().string());
+                       "\nDetails: " + log::file_path().string());
   }
 }
 
@@ -394,6 +421,7 @@ void MainPresenter::fullscreen_clicked() {
 }
 
 void MainPresenter::set_ui_fullscreen(bool enabled) {
+  TV_LOG_DEBUG(log::kPresenter, "UI fullscreen={}", enabled);
   ui_fullscreen_ = enabled;
   if (enabled) {
     window_.set_chrome_visible(false);

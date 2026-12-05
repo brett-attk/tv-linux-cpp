@@ -1,6 +1,6 @@
 #include "infra/app_icon.hpp"
 
-#include "infra/logging.hpp"
+#include "infra/log.hpp"
 
 #include <cstdlib>
 #include <filesystem>
@@ -59,8 +59,8 @@ Glib::RefPtr<Gdk::Pixbuf> load_app_icon(int size) {
     try {
       return Gdk::Pixbuf::create_from_file(path.string(), size, size, true);
     } catch (const Glib::Error& exc) {
-      log_warning(std::string("Failed to load icon ") + path.string() + ": " +
-                  exc.what());
+      TV_LOG_WARN(log::kUi, "Failed to load icon {}: {}", path.string(),
+                  exc.what().raw());
     }
   }
 
@@ -72,7 +72,8 @@ Glib::RefPtr<Gdk::Pixbuf> load_app_icon(int size) {
       return Gdk::Pixbuf::create_from_file(fallback.string(), size, size, true);
     }
   } catch (const Glib::Error& exc) {
-    log_warning(std::string("Failed to load bundled icon: ") + exc.what());
+    TV_LOG_WARN(log::kUi, "Failed to load bundled icon: {}",
+                exc.what().raw());
   }
 #endif
   return {};
@@ -81,7 +82,7 @@ Glib::RefPtr<Gdk::Pixbuf> load_app_icon(int size) {
 void apply_app_icon() {
   auto icon = load_app_icon(256);
   if (!icon) {
-    log_warning("TV application icon not found");
+    TV_LOG_WARN(log::kUi, "TV application icon not found");
     return;
   }
   std::vector<Glib::RefPtr<Gdk::Pixbuf>> list;

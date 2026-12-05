@@ -34,11 +34,12 @@ cd tv-linux-cpp
 ```bash
 sudo apt update
 sudo apt install cmake g++ pkg-config libgtkmm-3.0-dev libmpv-dev \
-  libcurl4-openssl-dev nlohmann-json3-dev
+  libcurl4-openssl-dev nlohmann-json3-dev libspdlog-dev
 ```
 
 These provide the C++ compiler, GTK 3 UI toolkit, libmpv (video), libcurl
-(network), and JSON support.
+(network), JSON support, and spdlog (logging). If `libspdlog-dev` is not
+installed, CMake downloads a pinned spdlog release instead.
 
 ### 3. Build the app
 
@@ -105,7 +106,7 @@ app creates the config directory and empty files as needed.
 |------|------|--------|
 | **Channel list + favorites** | `~/.config/tv-cpp/channels.json` | Updated when you add, edit, remove, import, or favorite a channel |
 | **App settings** (e.g. OSC on/off) | `~/.config/tv-cpp/settings.json` | Preferences that survive restarts |
-| **Error log** | `~/.local/state/tv-cpp/error.log` | Rotating log for import/network and other failures |
+| **Log** | `~/.local/state/tv-cpp/tv-cpp.log` | Rotating app log (5 × 5 MB); see [Logging](#logging-and-bug-reports) |
 
 ```bash
 # Inspect your channel list
@@ -114,9 +115,12 @@ less ~/.config/tv-cpp/channels.json
 # Inspect settings
 less ~/.config/tv-cpp/settings.json
 
-# Inspect the error log
-less ~/.local/state/tv-cpp/error.log
+# Inspect the log
+less ~/.local/state/tv-cpp/tv-cpp.log
 ```
+
+Older versions wrote `error.log` in the same folder; it is no longer
+used and can be deleted.
 
 To relocate storage, set `XDG_CONFIG_HOME` and/or `XDG_STATE_HOME` before launching.
 
@@ -148,7 +152,7 @@ Channels already in your list (same stream URL) are marked and skipped.
 
 ```
 src/
-  main.cpp              entry (logging + GDK_BACKEND)
+  main.cpp              entry (logging setup + GDK_BACKEND)
   app.*                 Gtk::Application
   presenter/            MainPresenter (MVP coordinator)
   model/                channels, settings, HDHomeRun client
@@ -178,12 +182,45 @@ for thresholds and override env vars. This is **not** part of normal `ctest`.
 | `cmake` or package not found | Re-run step 2 (install system packages) |
 | Build errors about gtkmm / mpv / curl / json | Same — install the packages in step 2, then rebuild (step 3) |
 | Black video / no picture | Launch with `./run.sh` (forces X11). Plain Wayland without X11 embedding will not work |
-| Import / network errors | Details are written to `~/.local/state/tv-cpp/error.log` |
+| Import / network errors | Details are written to `~/.local/state/tv-cpp/tv-cpp.log`; rerun with `TV_CPP_LOG=debug,net=trace` for request-level detail |
+| Playback problems | Rerun with `TV_CPP_LOG=debug,libmpv=debug` to capture mpv's own output |
 
 ```bash
-# View the error log
-less ~/.local/state/tv-cpp/error.log
+# View the log
+less ~/.local/state/tv-cpp/tv-cpp.log
 ```
+
+## Logging and bug reports
+
+The app logs to `~/.local/state/tv-cpp/tv-cpp.log` (rotated at 5 MB, five
+files kept: `tv-cpp.1.log` … `tv-cpp.5.log`). The default level is `info`.
+When an error is logged, the most recent debug lines that were hidden at the
+current level are written just before it, so even a default-level log shows
+what led up to a failure.
+
+Choose the level with the `TV_CPP_LOG` environment variable or `--log-level`
+(the command line wins). Both take a global level and optional per-component
+overrides:
+
+```bash
+TV_CPP_LOG=debug ./run.sh                     # everything at debug
+./run.sh --log-level=info,mpv=trace           # trace only the mpv wrapper
+./run.sh -v                                   # debug, and echo to the terminal
+TV_CPP_LOG=info,libmpv=debug,net=trace ./run.sh
+```
+
+Levels: `trace`, `debug`, `info`, `warn`, `error`, `critical`, `off`.
+Components: `app`, `ui`, `presenter`, `mpv` (our player wrapper), `libmpv`
+(mpv's own messages), `hdhr`, `net` (HTTP; `trace` adds curl's headers),
+`store`, `settings`, `theme`, `perf`, `gtk` (GLib/GTK warnings).
+
+Log lines are also printed to stderr when it is a terminal, or whenever
+`TV_CPP_LOG` or `-v` is set.
+
+**Reporting a bug:** reproduce the problem with `TV_CPP_LOG=debug`
+(add `libmpv=debug` for playback issues), then attach `tv-cpp.log`. The log
+contains stream and device URLs from your network; remove anything you do not
+want to share.
 
 ## License
 

@@ -1,4 +1,3 @@
-#include "infra/logging.hpp"
 #include "model/channel_store.hpp"
 #include "model/hdhomerun.hpp"
 #include "model/persist.hpp"

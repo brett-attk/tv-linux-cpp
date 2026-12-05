@@ -17,9 +17,41 @@ ctest --test-dir build --output-on-failure
 - **Model** (`src/model/`): persistence, HDHomeRun client — no GTK
 - **View** (`src/view/`): gtkmm widgets; emit callbacks only
 - **Presenter** (`src/presenter/`): wires store, UI, and player
-- **Infra** (`src/infra/`): paths, logging, libmpv wrapper, icons, theme
+- **Infra** (`src/infra/`): paths, logging (`log.hpp`), libmpv wrapper, icons, theme
 
 Prefer matching existing style: C++17, focused changes, no drive-by refactors.
+
+## Logging
+
+Use the macros in `src/infra/log.hpp`; never write to `std::cout`/`std::cerr`
+or `printf` (a ctest check, `logging_guard`, enforces this):
+
+```cpp
+#include "infra/log.hpp"
+
+TV_LOG_INFO(log::kHdhr, "Fetched {} channel(s) from {}", channels.size(), url);
+TV_LOG_ERROR(log::kStore, "Failed to save channels: {}", log::describe(exc));
+```
+
+- Arguments use fmt `{}` formatting and are only formatted when the line is
+  kept. Pass `std::string`, not `fs::path` (use `.string()`) or
+  `Glib::ustring` (use `.raw()`).
+- Pick a component constant from `log.hpp` (add one if a new area appears).
+- Use `log::describe(exc)` for exceptions; it adds the exception type.
+- Name long-lived threads with `log::set_thread_name("...")` (max 15 chars).
+- Never log credentials or full response bodies.
+
+| Level | Use for |
+|-------|---------|
+| `error` / `critical` | A failure the user sees, or lost data |
+| `warn` | Something unexpected that the app recovered from |
+| `info` | Lifecycle milestones and user actions (startup, import, channel change) |
+| `debug` | State changes and decisions useful when diagnosing a problem |
+| `trace` | Per-event detail and network traffic |
+
+Debug lines are kept in a 256-line in-memory backtrace even at `info` and
+written out before the next error, so prefer adding `debug` context over
+promoting lines to `info`.
 
 ## Tests
 

@@ -1,6 +1,7 @@
 #include "infra/mpv_player.hpp"
 
-#include "infra/logging.hpp"
+#include "infra/log.hpp"
+#include "infra/log_bridges.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -19,13 +20,55 @@ void set_option_string(mpv_handle* mpv, const char* name, const char* value) {
 }
 
 void set_property_string(mpv_handle* mpv, const char* name, const char* value) {
-  mpv_set_property_string(mpv, name, value);
+  const int rc = mpv_set_property_string(mpv, name, value);
+  if (rc < 0) {
+    TV_LOG_WARN(log::kMpv, "set {}={} failed: {}", name, value,
+                mpv_error_string(rc));
+  } else {
+    TV_LOG_TRACE(log::kMpv, "set {}={}", name, value);
+  }
+}
+
+const char* end_reason(int reason) {
+  switch (reason) {
+    case MPV_END_FILE_REASON_EOF:
+      return "eof";
+    case MPV_END_FILE_REASON_STOP:
+      return "stop";
+    case MPV_END_FILE_REASON_QUIT:
+      return "quit";
+    case MPV_END_FILE_REASON_ERROR:
+      return "error";
+    case MPV_END_FILE_REASON_REDIRECT:
+      return "redirect";
+    default:
+      return "unknown";
+  }
+}
+
+void log_mpv_message(const mpv_event_log_message& msg) {
+  static spdlog::logger* const logger = log::get(log::kLibMpv).get();
+  const log::Level lvl = log::level_from_mpv(msg.level ? msg.level : "");
+  if (!logger->should_log(lvl)) {
+    return;
+  }
+  std::string_view text = msg.text ? msg.text : "";
+  while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) {
+    text.remove_suffix(1);
+  }
+  if (text.empty()) {
+    return;
+  }
+  logger->log(lvl, "{}: {}", msg.prefix ? msg.prefix : "mpv", text);
 }
 
 }  // namespace
 
 MpvPlayer::MpvPlayer(bool osc_enabled) : osc_enabled_(osc_enabled) {
-  worker_ = std::thread([this] { run_worker(); });
+  worker_ = std::thread([this] {
+    log::set_thread_name("mpv-worker");
+    run_worker();
+  });
 }
 
 MpvPlayer::~MpvPlayer() { shutdown(); }
@@ -45,9 +88,9 @@ void MpvPlayer::run_worker() {
     try {
       (*job)();
     } catch (const std::exception& exc) {
-      log_exception(std::string("mpv worker job failed: ") + exc.what());
+      TV_LOG_ERROR(log::kMpv, "mpv worker job failed: {}", log::describe(exc));
     } catch (...) {
-      log_exception("mpv worker job failed");
+      TV_LOG_ERROR(log::kMpv, "mpv worker job failed with an unknown exception");
     }
   }
 }
@@ -67,13 +110,22 @@ void MpvPlayer::attach(int64_t wid) {
   {
     std::lock_guard<std::mutex> lock(lock_);
     if (player_ != nullptr || stopping_) {
+      TV_LOG_DEBUG(log::kMpv, "attach(wid={}) ignored: {}", wid,
+                   stopping_ ? "shutting down" : "already attached");
       return;
     }
+    TV_LOG_DEBUG(log::kMpv, "Creating mpv for wid={}", wid);
     // GTK may have changed the process locale; libmpv requires C numerics.
     setlocale(LC_NUMERIC, "C");
     mpv_handle* mpv = mpv_create();
     if (!mpv) {
       throw std::runtime_error("mpv_create failed");
+    }
+    // Route libmpv's own log into ours; request only what will be kept.
+    const char* mpv_level =
+        log::mpv_request_level(log::level(log::kLibMpv));
+    if (mpv_request_log_messages(mpv, mpv_level) < 0) {
+      TV_LOG_WARN(log::kMpv, "mpv_request_log_messages({}) failed", mpv_level);
     }
 
     const std::string wid_str = std::to_string(wid);
@@ -91,16 +143,21 @@ void MpvPlayer::attach(int64_t wid) {
     set_option_string(mpv, "demuxer-readahead-secs", "1.5");
     set_option_string(mpv, "volume", std::to_string(volume_).c_str());
 
-    if (mpv_initialize(mpv) < 0) {
+    if (const int rc = mpv_initialize(mpv); rc < 0) {
       mpv_terminate_destroy(mpv);
-      throw std::runtime_error("mpv_initialize failed");
+      throw std::runtime_error(std::string("mpv_initialize failed: ") +
+                               mpv_error_string(rc));
     }
 
     mpv_observe_property(mpv, 0, "fullscreen", MPV_FORMAT_FLAG);
     player_ = mpv;
     events_stop_ = false;
-    event_thread_ = std::thread([this, mpv] { run_events(mpv); });
+    event_thread_ = std::thread([this, mpv] {
+      log::set_thread_name("mpv-events");
+      run_events(mpv);
+    });
   }
+  TV_LOG_INFO(log::kMpv, "mpv initialized (vo=x11, wid={})", wid);
   submit([this] { apply_audio_state(); });
   submit([this] { apply_osc(); });
 }
@@ -111,14 +168,51 @@ void MpvPlayer::run_events(mpv_handle* mpv) {
     if (!event) {
       continue;
     }
-    if (event->event_id == MPV_EVENT_SHUTDOWN) {
-      break;
+    switch (event->event_id) {
+      case MPV_EVENT_NONE:
+        continue;
+      case MPV_EVENT_SHUTDOWN:
+        TV_LOG_DEBUG(log::kMpv, "mpv event: shutdown");
+        return;
+      case MPV_EVENT_LOG_MESSAGE:
+        if (event->data) {
+          log_mpv_message(*static_cast<mpv_event_log_message*>(event->data));
+        }
+        continue;
+      case MPV_EVENT_START_FILE:
+        TV_LOG_DEBUG(log::kMpv, "mpv event: start-file");
+        break;
+      case MPV_EVENT_FILE_LOADED:
+        TV_LOG_INFO(log::kMpv, "Stream loaded");
+        break;
+      case MPV_EVENT_END_FILE:
+        if (const auto* end = static_cast<mpv_event_end_file*>(event->data)) {
+          if (end->reason == MPV_END_FILE_REASON_ERROR) {
+            TV_LOG_WARN(log::kMpv, "Playback ended with error: {}",
+                        mpv_error_string(end->error));
+          } else {
+            TV_LOG_DEBUG(log::kMpv, "mpv event: end-file ({})",
+                         end_reason(end->reason));
+          }
+        }
+        break;
+      case MPV_EVENT_COMMAND_REPLY:
+        if (event->error < 0) {
+          TV_LOG_WARN(log::kMpv, "mpv async command failed: {}",
+                      mpv_error_string(event->error));
+        }
+        break;
+      default:
+        TV_LOG_TRACE(log::kMpv, "mpv event: {}",
+                     mpv_event_name(event->event_id));
+        break;
     }
     if (event->event_id == MPV_EVENT_PROPERTY_CHANGE) {
       auto* prop = static_cast<mpv_event_property*>(event->data);
       if (prop && prop->name && std::strcmp(prop->name, "fullscreen") == 0 &&
           prop->format == MPV_FORMAT_FLAG && prop->data) {
         const bool enabled = *static_cast<int*>(prop->data) != 0;
+        TV_LOG_DEBUG(log::kMpv, "mpv property fullscreen={}", enabled);
         fullscreen_ = enabled;
         FullscreenHandler handler;
         {
@@ -172,18 +266,24 @@ void MpvPlayer::apply_media(int gen) {
     player = player_;
   }
   if (!player) {
+    TV_LOG_DEBUG(log::kMpv, "Media change (gen {}) before mpv is attached",
+                 gen);
     return;
   }
   if (url) {
+    TV_LOG_DEBUG(log::kMpv, "loadfile {} (gen {})", *url, gen);
     const char* args[] = {"loadfile", url->c_str(), "replace", nullptr};
-    if (mpv_command_async(player, 0, args) < 0) {
-      log_exception("mpv async loadfile failed; trying sync fallback");
+    if (const int rc = mpv_command_async(player, 0, args); rc < 0) {
+      TV_LOG_WARN(log::kMpv, "mpv async loadfile failed ({}); trying sync",
+                  mpv_error_string(rc));
       mpv_command(player, args);
     }
   } else {
+    TV_LOG_DEBUG(log::kMpv, "stop (gen {})", gen);
     const char* args[] = {"stop", nullptr};
-    if (mpv_command_async(player, 0, args) < 0) {
-      log_exception("mpv async stop failed; trying sync fallback");
+    if (const int rc = mpv_command_async(player, 0, args); rc < 0) {
+      TV_LOG_WARN(log::kMpv, "mpv async stop failed ({}); trying sync",
+                  mpv_error_string(rc));
       mpv_command(player, args);
     }
   }
@@ -225,6 +325,7 @@ void MpvPlayer::apply_audio_state() {
   if (!player) {
     return;
   }
+  TV_LOG_TRACE(log::kMpv, "audio volume={} mute={}", volume, muted);
   double vol = volume;
   mpv_set_property(player, "volume", MPV_FORMAT_DOUBLE, &vol);
   int mute = muted ? 1 : 0;
@@ -274,6 +375,7 @@ void MpvPlayer::apply_fullscreen(bool enabled) {
   if (!player) {
     return;
   }
+  TV_LOG_DEBUG(log::kMpv, "set fullscreen={}", enabled);
   int flag = enabled ? 1 : 0;
   mpv_set_property(player, "fullscreen", MPV_FORMAT_FLAG, &flag);
 }
@@ -341,6 +443,8 @@ void MpvPlayer::shutdown() {
   if (stopping_.exchange(true)) {
     return;
   }
+  TV_LOG_DEBUG(log::kMpv, "Shutting down mpv");
+  const auto started = std::chrono::steady_clock::now();
   {
     std::lock_guard<std::mutex> lock(lock_);
     media_url_.reset();
@@ -377,7 +481,7 @@ void MpvPlayer::shutdown() {
 
   if (quit_future.wait_for(std::chrono::milliseconds(1500)) ==
       std::future_status::timeout) {
-    log_warning("mpv quit timed out; forcing teardown");
+    TV_LOG_WARN(log::kMpv, "mpv quit timed out; forcing teardown");
   }
 
   // Event thread must stop before terminate_destroy.
@@ -404,6 +508,10 @@ void MpvPlayer::shutdown() {
   if (worker_.joinable()) {
     worker_.join();
   }
+  TV_LOG_DEBUG(log::kMpv, "mpv shut down in {} ms",
+               std::chrono::duration_cast<std::chrono::milliseconds>(
+                   std::chrono::steady_clock::now() - started)
+                   .count());
 }
 
 }  // namespace tv

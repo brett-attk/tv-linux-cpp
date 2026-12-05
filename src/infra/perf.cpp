@@ -1,6 +1,6 @@
 #include "infra/perf.hpp"
 
-#include "infra/logging.hpp"
+#include "infra/log.hpp"
 #include "infra/mpv_player.hpp"
 
 #include <atomic>
@@ -86,7 +86,7 @@ std::string channel_url() {
 
 void on_player_ready(MpvPlayer& player) {
   if (!enabled()) {
-    log_info("perf: TV_CPP_PERF not enabled; skipping PERF_READY");
+    TV_LOG_DEBUG(log::kPerf, "TV_CPP_PERF not enabled; skipping PERF_READY");
     return;
   }
   if (g_ready_emitted.exchange(true)) {
@@ -104,7 +104,7 @@ void on_player_ready(MpvPlayer& player) {
   const int64_t ms = elapsed_ms();
   std::fprintf(stdout, "PERF_READY t_ms=%lld\n", static_cast<long long>(ms));
   std::fflush(stdout);
-  log_info("PERF_READY t_ms=" + std::to_string(ms));
+  TV_LOG_INFO(log::kPerf, "PERF_READY t_ms={}", ms);
 
   if (g_metrics_conn) {
     g_metrics_conn.disconnect();

@@ -1,7 +1,7 @@
 #include "view/main_window.hpp"
 
 #include "infra/app_icon.hpp"
-#include "infra/logging.hpp"
+#include "infra/log.hpp"
 #include "presenter/main_presenter.hpp"
 
 namespace tv {
@@ -15,7 +15,6 @@ MainWindow::MainWindow() : Gtk::ApplicationWindow(), menu_bar_() {
   }
   build_ui();
   presenter_ = std::make_unique<MainPresenter>(*this);
-  show_all();
 }
 
 MainWindow::~MainWindow() = default;
@@ -161,7 +160,7 @@ void MainWindow::set_chrome_visible(bool visible) {
 }
 
 void MainWindow::show_error(const std::string& message) {
-  log_error(std::string("Showing error dialog: ") + message);
+  TV_LOG_ERROR(log::kUi, "Showing error dialog: {}", message);
   Gtk::MessageDialog dialog(*this, message, false, Gtk::MESSAGE_ERROR,
                             Gtk::BUTTONS_OK, true);
   dialog.run();

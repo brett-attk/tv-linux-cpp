@@ -1,8 +1,9 @@
 #include "model/hdhomerun.hpp"
 
-#include "infra/logging.hpp"
+#include "infra/log.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cctype>
 #include <memory>
 #include <sstream>
@@ -98,9 +99,43 @@ size_t curl_write(char* ptr, size_t size, size_t nmemb, void* userdata) {
   return total;
 }
 
+/** CURLOPT_DEBUGFUNCTION: libcurl's verbose output (no bodies) at TRACE. */
+int curl_trace(CURL*, curl_infotype type, char* data, size_t size, void*) {
+  const char* tag = nullptr;
+  switch (type) {
+    case CURLINFO_TEXT:
+      tag = "*";
+      break;
+    case CURLINFO_HEADER_IN:
+      tag = "<";
+      break;
+    case CURLINFO_HEADER_OUT:
+      tag = ">";
+      break;
+    default:
+      return 0;  // skip bodies and TLS data
+  }
+  std::string_view text(data, size);
+  while (!text.empty()) {
+    const auto eol = text.find('\n');
+    std::string_view line = text.substr(0, eol);
+    if (!line.empty() && line.back() == '\r') {
+      line.remove_suffix(1);
+    }
+    if (!line.empty()) {
+      TV_LOG_TRACE(log::kNet, "{} {}", tag, line);
+    }
+    if (eol == std::string_view::npos) {
+      break;
+    }
+    text.remove_prefix(eol + 1);
+  }
+  return 0;
+}
+
 [[noreturn]] void raise_connectivity(const std::string& message,
                                      const std::string& url) {
-  log_error(message + " (" + url + ")");
+  TV_LOG_ERROR(log::kNet, "{} ({})", message, url);
   throw HdhrError(message, true, url);
 }
 
@@ -258,12 +293,24 @@ nlohmann::json http_get_json(const std::string& url, double timeout) {
       curl_slist_append(nullptr, "Accept: application/json"),
       &curl_slist_free_all);
   curl_easy_setopt(curl.get(), CURLOPT_HTTPHEADER, headers.get());
+  if (log::enabled(log::kNet, log::Level::trace)) {
+    curl_easy_setopt(curl.get(), CURLOPT_DEBUGFUNCTION, curl_trace);
+    curl_easy_setopt(curl.get(), CURLOPT_VERBOSE, 1L);
+  }
 
+  TV_LOG_DEBUG(log::kNet, "GET {} (timeout {}s)", safe_url, timeout);
+  const auto started = std::chrono::steady_clock::now();
   const CURLcode rc = curl_easy_perform(curl.get());
   curl_easy_getinfo(curl.get(), CURLINFO_RESPONSE_CODE, &http_code);
+  TV_LOG_DEBUG(log::kNet, "GET {} -> curl={} http={} bytes={} in {} ms",
+               safe_url, static_cast<int>(rc), http_code, body.size(),
+               std::chrono::duration_cast<std::chrono::milliseconds>(
+                   std::chrono::steady_clock::now() - started)
+                   .count());
 
   if (rc == CURLE_WRITE_ERROR && body.size() > kHdhrMaxResponseBytes) {
-    log_error("Response from " + url + " exceeded max bytes");
+    TV_LOG_ERROR(log::kNet, "Response from {} exceeded {} bytes", url,
+                 kHdhrMaxResponseBytes);
     throw HdhrError("HDHomeRun response was too large to process.", false, url);
   }
   if (rc == CURLE_COULDNT_RESOLVE_HOST) {
@@ -288,6 +335,9 @@ nlohmann::json http_get_json(const std::string& url, double timeout) {
                            curl_easy_strerror(rc),
                        url);
   }
+  if (http_code >= 400) {
+    TV_LOG_WARN(log::kNet, "HTTP {} from {}", http_code, url);
+  }
   if (http_code == 404) {
     throw HdhrError(
         "HDHomeRun endpoint not found (404). Check the device address.", false,
@@ -311,7 +361,7 @@ nlohmann::json http_get_json(const std::string& url, double timeout) {
   try {
     return nlohmann::json::parse(body);
   } catch (const nlohmann::json::parse_error& exc) {
-    log_error(std::string("Invalid JSON from ") + url + ": " + exc.what());
+    TV_LOG_ERROR(log::kHdhr, "Invalid JSON from {}: {}", url, exc.what());
     throw HdhrError("HDHomeRun returned invalid JSON.", false, url);
   }
 }
@@ -321,7 +371,7 @@ std::vector<HdhrChannel> parse_lineup(const nlohmann::json& payload) {
   if (payload.is_object()) {
     const auto scan = payload.value("ScanInProgress", nlohmann::json(nullptr));
     if (scan == 1 || scan == true || scan == "1") {
-      log_warning("HDHomeRun reports a channel scan is in progress");
+      TV_LOG_WARN(log::kHdhr, "HDHomeRun reports a channel scan is in progress");
       throw HdhrError(
           "HDHomeRun is scanning channels. Try again when the scan finishes.");
     }
@@ -390,9 +440,11 @@ std::vector<HdhrChannel> parse_lineup(const nlohmann::json& payload) {
     channels.push_back(std::move(channel));
   }
   if (skipped) {
-    log_info("Skipped " + std::to_string(skipped) +
-             " lineup entries without usable URLs");
+    TV_LOG_INFO(log::kHdhr, "Skipped {} lineup entries without usable URLs",
+                skipped);
   }
+  TV_LOG_DEBUG(log::kHdhr, "Parsed {} lineup entries ({} skipped)",
+               channels.size(), skipped);
   return channels;
 }
 
@@ -410,7 +462,10 @@ std::string resolve_lineup_url(const std::string& base_url, double timeout,
     if (exc.connectivity()) {
       throw;
     }
-    log_warning("discover.json unavailable for " + base + "; falling back to lineup.json");
+    TV_LOG_WARN(log::kHdhr,
+                "discover.json unavailable for {} ({}); falling back to "
+                "lineup.json",
+                base, exc.what());
     return base + "/lineup.json";
   }
 
@@ -425,17 +480,19 @@ std::string resolve_lineup_url(const std::string& base_url, double timeout,
       try {
         const std::string safe =
             validate_fetch_url(lineup, base_parts.hostname);
-        log_info("Resolved lineup URL via discover.json: " + safe);
+        TV_LOG_DEBUG(log::kHdhr, "Resolved lineup URL via discover.json: {}",
+                     safe);
         return safe;
       } catch (const HdhrError& exc) {
-        log_warning("Ignoring untrusted LineupURL; using local fallback");
-        (void)exc;
+        TV_LOG_WARN(log::kHdhr,
+                    "Ignoring untrusted LineupURL {}: {}; using local fallback",
+                    lineup, exc.what());
         return base + "/lineup.json";
       }
     }
-    log_warning("discover.json missing LineupURL for " + base);
+    TV_LOG_WARN(log::kHdhr, "discover.json missing LineupURL for {}", base);
   } else {
-    log_warning("discover.json was not an object for " + base);
+    TV_LOG_WARN(log::kHdhr, "discover.json was not an object for {}", base);
   }
   return base + "/lineup.json";
 }
@@ -443,7 +500,7 @@ std::string resolve_lineup_url(const std::string& base_url, double timeout,
 std::vector<HdhrChannel> fetch_lineup(const std::string& user_url, double timeout,
                                       const JsonGetter& getter_arg) {
   const JsonGetter getter = getter_arg ? getter_arg : default_getter();
-  log_info("Fetching HDHomeRun lineup for " + user_url);
+  TV_LOG_INFO(log::kHdhr, "Fetching HDHomeRun lineup for {}", user_url);
   try {
     std::string text = trim_copy(user_url);
     if (text.find("://") == std::string::npos) {
@@ -474,14 +531,14 @@ std::vector<HdhrChannel> fetch_lineup(const std::string& user_url, double timeou
           "Confirm a channel scan has been completed on the device.",
           false, lineup_url);
     }
-    log_info("Fetched " + std::to_string(channels.size()) + " channel(s) from " +
-             lineup_url);
+    TV_LOG_INFO(log::kHdhr, "Fetched {} channel(s) from {}", channels.size(),
+                lineup_url);
     return channels;
   } catch (const HdhrError&) {
     throw;
   } catch (const std::exception& exc) {
-    log_exception(std::string("Unexpected failure fetching lineup: ") +
-                  exc.what());
+    TV_LOG_ERROR(log::kHdhr, "Unexpected failure fetching lineup: {}",
+                 log::describe(exc));
     throw HdhrError(std::string("Unexpected error talking to the HDHomeRun: ") +
                     exc.what());
   }

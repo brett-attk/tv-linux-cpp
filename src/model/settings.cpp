@@ -1,6 +1,6 @@
 #include "model/settings.hpp"
 
-#include "infra/logging.hpp"
+#include "infra/log.hpp"
 #include "infra/paths.hpp"
 
 #include <fstream>
@@ -17,11 +17,13 @@ AppSettings AppSettings::load(const fs::path& path_arg) {
   std::error_code ec;
   if (!fs::exists(path, ec)) {
     AppSettings settings;
+    TV_LOG_INFO(log::kSettings, "No settings at {}; writing defaults",
+                path.string());
     try {
       settings.save(path);
     } catch (const std::exception& exc) {
-      log_exception(std::string("Failed to create default settings: ") +
-                    exc.what());
+      TV_LOG_ERROR(log::kSettings, "Failed to create default settings: {}",
+                   log::describe(exc));
     }
     return settings;
   }
@@ -33,14 +35,19 @@ AppSettings AppSettings::load(const fs::path& path_arg) {
     json data;
     in >> data;
     if (!data.is_object()) {
-      log_error("Settings file is not a JSON object; using defaults");
+      TV_LOG_ERROR(log::kSettings,
+                   "Settings file {} is not a JSON object; using defaults",
+                   path.string());
       return AppSettings{};
     }
     AppSettings settings;
     settings.osc_enabled = data.value("osc_enabled", true);
+    TV_LOG_DEBUG(log::kSettings, "Loaded settings from {} (osc_enabled={})",
+                 path.string(), settings.osc_enabled);
     return settings;
   } catch (const std::exception& exc) {
-    log_exception(std::string("Failed to load settings: ") + exc.what());
+    TV_LOG_ERROR(log::kSettings, "Failed to load settings from {}: {}",
+                 path.string(), log::describe(exc));
     return AppSettings{};
   }
 }
@@ -61,10 +68,12 @@ void AppSettings::save(const fs::path& path_arg) const {
     }
     fs::rename(tmp, path);
   } catch (const fs::filesystem_error& exc) {
-    log_exception(std::string("Failed to save settings: ") + exc.what());
+    TV_LOG_ERROR(log::kSettings, "Failed to save settings: {}",
+                 log::describe(exc));
     throw std::system_error(exc.code(), exc.what());
   } catch (const std::system_error&) {
-    log_exception("Failed to save settings to " + path.string());
+    TV_LOG_ERROR(log::kSettings, "Failed to save settings to {}",
+                 path.string());
     throw;
   }
 }

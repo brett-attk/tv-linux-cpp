@@ -16,15 +16,40 @@ pkg_check_modules(MPV REQUIRED IMPORTED_TARGET mpv)
 pkg_check_modules(CURL REQUIRED IMPORTED_TARGET libcurl)
 find_package(nlohmann_json 3.2.0 REQUIRED)
 
+# Logging: prefer the distro package (libspdlog-dev); otherwise fetch a pinned
+# release so a fresh checkout still builds. Force the fetch with
+# -DTV_CPP_FETCH_SPDLOG=ON.
+option(TV_CPP_FETCH_SPDLOG "Always fetch spdlog instead of using a system package" OFF)
+if(NOT TV_CPP_FETCH_SPDLOG)
+  find_package(spdlog 1.12 CONFIG QUIET)
+endif()
+if(spdlog_FOUND)
+  message(STATUS "Using system spdlog ${spdlog_VERSION}")
+else()
+  message(STATUS "Fetching spdlog v1.15.3")
+  include(FetchContent)
+  FetchContent_Declare(
+    spdlog
+    GIT_REPOSITORY https://github.com/gabime/spdlog.git
+    GIT_TAG v1.15.3
+    GIT_SHALLOW TRUE
+  )
+  set(SPDLOG_INSTALL OFF CACHE BOOL "" FORCE)
+  set(SPDLOG_BUILD_SHARED OFF CACHE BOOL "" FORCE)
+  FetchContent_MakeAvailable(spdlog)
+endif()
+
 add_library(tv_core STATIC
   src/infra/paths.cpp
-  src/infra/logging.cpp
+  src/infra/log.cpp
+  src/infra/log_bridges.cpp
   src/model/channel_store.cpp
   src/model/settings.cpp
   src/model/hdhomerun.cpp
 )
 target_include_directories(tv_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_link_libraries(tv_core PUBLIC nlohmann_json::nlohmann_json PkgConfig::CURL)
+target_link_libraries(tv_core PUBLIC nlohmann_json::nlohmann_json PkgConfig::CURL
+                                     spdlog::spdlog)
 target_compile_definitions(tv_core PUBLIC TV_CPP_VERSION="${PROJECT_VERSION}")
 
 add_library(tv_player STATIC
@@ -45,6 +70,7 @@ add_executable(tv-cpp
   src/infra/theme.cpp
   src/infra/app_icon.cpp
   src/infra/perf.cpp
+  src/infra/glib_log_bridge.cpp
 )
 target_include_directories(tv-cpp PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(tv-cpp PRIVATE tv_core tv_player PkgConfig::GTKMM)

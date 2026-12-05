@@ -1,6 +1,6 @@
 #include "infra/theme.hpp"
 
-#include "infra/logging.hpp"
+#include "infra/log.hpp"
 
 #include <optional>
 #include <string>
@@ -50,15 +50,17 @@ void apply_color_scheme() {
   }
   auto prefers = prefers_dark();
   if (!prefers) {
-    log_info("No desktop color-scheme preference available; using GTK defaults");
+    TV_LOG_DEBUG(log::kTheme,
+                 "No desktop color-scheme preference available; using GTK "
+                 "defaults");
     return;
   }
   bool current = false;
   gtk_settings->get_property("gtk-application-prefer-dark-theme", current);
   if (current != *prefers) {
     gtk_settings->set_property("gtk-application-prefer-dark-theme", *prefers);
-    log_info(std::string("gtk-application-prefer-dark-theme=") +
-             (*prefers ? "true" : "false"));
+    TV_LOG_DEBUG(log::kTheme, "gtk-application-prefer-dark-theme={}",
+                 *prefers);
   }
 }
 

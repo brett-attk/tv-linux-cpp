@@ -1,6 +1,6 @@
 #include "model/channel_store.hpp"
 
-#include "infra/logging.hpp"
+#include "infra/log.hpp"
 #include "infra/paths.hpp"
 
 #include <algorithm>
@@ -95,16 +95,17 @@ void ChannelStore::load() {
     if (channels_.empty()) {
       save();
     }
-    log_info("Loaded " + std::to_string(channels_.size()) +
-             " channel(s) from " + path_.string());
+    TV_LOG_INFO(log::kStore, "Loaded {} channel(s) from {}", channels_.size(),
+                path_.string());
   } catch (const std::exception& exc) {
-    log_exception(std::string("Failed to load channels: ") + exc.what());
+    TV_LOG_ERROR(log::kStore, "Failed to load channels from {}: {}",
+                 path_.string(), log::describe(exc));
     channels_.clear();
     try {
       save();
     } catch (const std::exception& save_exc) {
-      log_exception(std::string("Failed to rewrite channels file: ") +
-                    save_exc.what());
+      TV_LOG_ERROR(log::kStore, "Failed to rewrite channels file: {}",
+                   log::describe(save_exc));
     }
   }
 }
@@ -137,10 +138,11 @@ void ChannelStore::save() {
     }
     fs::rename(tmp, path_);
   } catch (const fs::filesystem_error& exc) {
-    log_exception(std::string("Failed to save channels: ") + exc.what());
+    TV_LOG_ERROR(log::kStore, "Failed to save channels: {}",
+                 log::describe(exc));
     throw std::system_error(exc.code(), exc.what());
   } catch (const std::system_error&) {
-    log_exception("Failed to save channels to " + path_.string());
+    TV_LOG_ERROR(log::kStore, "Failed to save channels to {}", path_.string());
     throw;
   }
 }

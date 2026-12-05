@@ -1,6 +1,6 @@
 #include "view/import_dialog.hpp"
 
-#include "infra/logging.hpp"
+#include "infra/log.hpp"
 
 #include <algorithm>
 
@@ -108,7 +108,9 @@ void HdhrImportDialog::on_fetch_clicked() {
   clear_list();
 
   auto alive = alive_;
+  TV_LOG_DEBUG(log::kHdhr, "Import: fetching lineup from '{}'", url);
   fetch_thread_ = std::thread([this, alive, url] {
+    log::set_thread_name("hdhr-fetch");
     try {
       auto channels = fetch_lineup(url);
       Glib::signal_idle().connect_once(
@@ -119,7 +121,7 @@ void HdhrImportDialog::on_fetch_clicked() {
             on_fetch_ok(channels);
           });
     } catch (const HdhrError& exc) {
-      log_error(std::string("HDHomeRun import failed: ") + exc.what());
+      TV_LOG_ERROR(log::kHdhr, "HDHomeRun import failed: {}", exc.what());
       const std::string message = exc.what();
       Glib::signal_idle().connect_once([this, alive, message] {
         if (!alive || !alive->load()) {
@@ -128,11 +130,11 @@ void HdhrImportDialog::on_fetch_clicked() {
         on_fetch_failed(message);
       });
     } catch (const std::exception& exc) {
-      log_exception(std::string("Unexpected HDHomeRun import failure: ") +
-                    exc.what());
+      TV_LOG_ERROR(log::kHdhr, "Unexpected HDHomeRun import failure: {}",
+                   log::describe(exc));
       const std::string message =
           std::string("Unexpected error: ") + exc.what() + ". See " +
-          log_path().string();
+          log::file_path().string();
       Glib::signal_idle().connect_once([this, alive, message] {
         if (!alive || !alive->load()) {
           return;
@@ -147,7 +149,7 @@ void HdhrImportDialog::on_fetch_failed(const std::string& message) {
   fetching_ = false;
   fetch_btn_.set_sensitive(true);
   url_entry_.set_sensitive(true);
-  status_label_.set_text(message + "\nDetails: " + log_path().string());
+  status_label_.set_text(message + "\nDetails: " + log::file_path().string());
   select_all_btn_.set_sensitive(false);
   select_none_btn_.set_sensitive(false);
   update_ok_sensitivity();
