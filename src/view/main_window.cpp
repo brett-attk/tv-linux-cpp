@@ -138,12 +138,20 @@ Gtk::MenuBar* MainWindow::build_menu_bar() {
   };
 
   // Grouped by source, in the same order as the channel list: virtual
-  // channels (Jellyfin), then HDHomeRun, then any stream by address.
+  // channels (Jellyfin), music channels (Navidrome), then HDHomeRun, then
+  // any stream by address.
   add("New Virtual Channel…",
       "Make a TV-style channel that plays shows and movies from Jellyfin on a schedule",
       &MainPresenter::new_virtual_channel);
   add("Jellyfin Server…", "Sign in to or out of your Jellyfin server",
       &MainPresenter::jellyfin_server);
+  separator();
+
+  add("New Music Channel…",
+      "Make a radio-style channel that plays music from Navidrome on a schedule",
+      &MainPresenter::new_music_channel);
+  add("Navidrome Server…", "Sign in to or out of your Navidrome music server",
+      &MainPresenter::navidrome_server);
   separator();
 
   add("Import from HDHomeRun…", "Add channels from an HDHomeRun tuner's lineup",

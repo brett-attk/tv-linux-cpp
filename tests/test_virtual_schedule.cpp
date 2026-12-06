@@ -84,6 +84,13 @@ TEST_CASE("virtual channel urls", "[virtual]") {
   REQUIRE_FALSE(tv::is_virtual(tv::Channel{"x", "http://1.2.3.4:5004/auto/v2.1", "i", false}));
   REQUIRE(tv::virtual_id(tv::Channel{"x", "http://h", "i", false}).empty());
   REQUIRE_FALSE(tv::parse_stream_url(c.url));
+  REQUIRE_FALSE(tv::is_music(c));
+
+  tv::Channel m{"Jazz", tv::music_url("m1"), "id2", false};
+  REQUIRE(tv::is_music(m));
+  REQUIRE(tv::is_virtual(m));  // scheduled like any virtual channel
+  REQUIRE(tv::virtual_id(m) == "m1");
+  REQUIRE_FALSE(tv::parse_stream_url(m.url));
 }
 
 TEST_CASE("sequential order interleaves series round-robin, movies last", "[virtual]") {
@@ -344,4 +351,144 @@ TEST_CASE("build_pool expands movie genres, series, movies and collections", "[v
   REQUIRE(pool[1].series_id.empty());
   REQUIRE(pool[2].title == "Frasier");
   REQUIRE(pool[2].episode_title == "S1E1");
+}
+
+// ---- music ------------------------------------------------------------------------
+
+namespace {
+
+PoolItem song(const std::string& id, std::int64_t runtime = 200) {
+  PoolItem p;
+  p.id = id;
+  p.title = "Song " + id;
+  p.episode_title = "Artist \xc2\xb7 Album";
+  p.series_id = "album";
+  p.runtime = runtime;
+  p.art_id = "al-" + id;
+  return p;
+}
+
+VirtualChannel music_channel(PlayOrder order, std::vector<PoolItem> pool) {
+  VirtualChannel ch;
+  ch.def = tv::default_def(tv::Provider::Navidrome);
+  ch.def.vid = "m1";
+  ch.def.name = "Jazz";
+  ch.def.order = order;
+  ch.def.seed = 9;
+  ch.pool = std::move(pool);
+  return ch;
+}
+
+}  // namespace
+
+TEST_CASE("music defaults: two-minute station breaks every half hour, 90 days ahead",
+          "[virtual][music]") {
+  const auto def = tv::default_def(tv::Provider::Navidrome);
+  REQUIRE(def.music());
+  REQUIRE(def.filler_seconds == 120);
+  REQUIRE(def.break_every_seconds == 1800);
+  REQUIRE(tv::schedule_horizon(def) == 90 * 86400);
+  const auto video = tv::default_def(tv::Provider::Jellyfin);
+  REQUIRE_FALSE(video.music());
+  REQUIRE(video.break_every_seconds == 0);
+  REQUIRE(tv::schedule_horizon(video) == 365 * 86400);
+}
+
+TEST_CASE("sequential music plays in pool order, not album round-robin", "[virtual][music]") {
+  auto a = song("a");
+  auto b = song("b");
+  b.series_id = "other-album";
+  auto c = song("c");
+  const auto ch = music_channel(PlayOrder::Sequential, {a, b, c});
+  REQUIRE(ids(tv::play_order(ch.def, ch.pool, 0)) == std::vector<std::string>{"a", "b", "c"});
+}
+
+TEST_CASE("songs play back-to-back with a station break once enough has aired",
+          "[virtual][music]") {
+  // 200 s songs, a 120 s break once 600 s of music has played.
+  auto ch = music_channel(PlayOrder::Sequential, {song("a"), song("b"), song("c"), song("d")});
+  ch.def.break_every_seconds = 600;
+  tv::extend_schedule(ch, kT0 + 3600, kT0);
+  std::string pattern;
+  for (const auto& e : ch.schedule) {
+    pattern += e.filler ? "B" : "s";
+  }
+  REQUIRE(pattern.rfind("sssBsssBsss", 0) == 0);
+  for (std::size_t i = 1; i < ch.schedule.size(); ++i) {
+    REQUIRE(ch.schedule[i].start == ch.schedule[i - 1].end);  // contiguous
+  }
+  const auto& first_break = ch.schedule[3];
+  REQUIRE(first_break.filler);
+  REQUIRE(first_break.end - first_break.start == 120);
+
+  // Planned in pieces, the breaks fall in the same places.
+  auto pieces = music_channel(PlayOrder::Sequential, {song("a"), song("b"), song("c"), song("d")});
+  pieces.def.break_every_seconds = 600;
+  for (std::int64_t until = kT0 + 250; until <= kT0 + 3600; until += 250) {
+    tv::extend_schedule(pieces, until, kT0);
+  }
+  tv::extend_schedule(pieces, kT0 + 3600, kT0);
+  REQUIRE(pieces.schedule.size() == ch.schedule.size());
+  for (std::size_t i = 0; i < ch.schedule.size(); ++i) {
+    REQUIRE(pieces.schedule[i].start == ch.schedule[i].start);
+    REQUIRE(pieces.schedule[i].filler == ch.schedule[i].filler);
+  }
+}
+
+TEST_CASE("a music channel plans 90 days and tops up daily", "[virtual][music]") {
+  auto ch = music_channel(PlayOrder::Shuffle, {song("a", 240), song("b", 180), song("c", 300)});
+  REQUIRE(tv::update_schedule(ch, kT0));
+  REQUIRE(ch.schedule.back().end >= kT0 + tv::kMusicScheduleHorizon);
+  REQUIRE(ch.schedule.back().end < kT0 + tv::kMusicScheduleHorizon + 3600);
+  REQUIRE_FALSE(tv::update_schedule(ch, kT0 + 3600));  // nothing to do an hour later
+  const auto next_day = kT0 + 86400 + 3600;
+  REQUIRE(tv::update_schedule(ch, next_day));  // a day later: topped up
+  REQUIRE(ch.schedule.back().end >= next_day + tv::kMusicScheduleHorizon);
+
+  // The same seed gives the same plan.
+  auto again = music_channel(PlayOrder::Shuffle, {song("a", 240), song("b", 180), song("c", 300)});
+  tv::update_schedule(again, kT0);
+  auto fresh = music_channel(PlayOrder::Shuffle, {song("a", 240), song("b", 180), song("c", 300)});
+  tv::update_schedule(fresh, kT0);
+  REQUIRE(aired(again) == aired(fresh));
+}
+
+TEST_CASE("rebuilding a music schedule keeps the break rhythm", "[virtual][music]") {
+  auto ch = music_channel(PlayOrder::Sequential, {song("a"), song("b"), song("c")});
+  ch.def.break_every_seconds = 600;
+  tv::extend_schedule(ch, kT0 + 7200, kT0);
+  // Mid-way through the second song: 400 s since the last break once it ends.
+  tv::truncate_schedule(ch, kT0 + 250);
+  REQUIRE(ch.schedule.size() == 2);
+  REQUIRE(ch.cursor.since_break == 400);
+  tv::extend_schedule(ch, kT0 + 7200, kT0);
+  REQUIRE_FALSE(ch.schedule[2].filler);
+  REQUIRE(ch.schedule[3].filler);  // the break after the third song, as before
+}
+
+TEST_CASE("music channel files round-trip; older files load as Jellyfin", "[virtual][music]") {
+  test::TempDir dir("tv-cpp-test-music-files");
+  auto ch = music_channel(PlayOrder::Shuffle, {song("a"), song("b")});
+  ch.def.break_every_seconds = 900;
+  ch.def.filler_seconds = 60;
+  tv::extend_schedule(ch, kT0 + 3600, kT0);
+  tv::save_virtual_channel(ch, dir.path());
+  const auto loaded = tv::load_virtual_channel(tv::virtual_channel_path("m1", dir.path()));
+  REQUIRE(loaded);
+  REQUIRE(loaded->def.provider == tv::Provider::Navidrome);
+  REQUIRE(loaded->def.break_every_seconds == 900);
+  REQUIRE(loaded->def.filler_seconds == 60);
+  REQUIRE(loaded->pool.at(0).art_id == "al-a");
+  REQUIRE(loaded->cursor.since_break == ch.cursor.since_break);
+
+  // A file written before music channels existed.
+  const auto old_path = dir.path() / "old.json";
+  std::ofstream(old_path) << R"({"version": 1, "id": "old", "name": "Sitcoms",
+      "sources": [{"kind": "series", "id": "s1", "label": "Show"}], "order": "sequential",
+      "seed": 1, "filler_seconds": 300, "pool": [], "schedule": []})";
+  const auto old = tv::load_virtual_channel(old_path);
+  REQUIRE(old);
+  REQUIRE(old->def.provider == tv::Provider::Jellyfin);
+  REQUIRE(old->def.break_every_seconds == 0);
+  REQUIRE(old->def.filler_seconds == 300);
 }

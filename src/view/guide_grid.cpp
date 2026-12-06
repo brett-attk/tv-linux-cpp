@@ -317,7 +317,11 @@ bool GuideGridWindow::draw_rows(const Cairo::RefPtr<Cairo::Context>& cr) {
     double tx = 12;
     if (row.virtual_channel) {
       set_rgba(cr, fg, 0.75);
-      draw_tv_glyph(cr, tx, y + (kRowHeight - 15) / 2.0);
+      if (row.music) {
+        draw_headphones_glyph(cr, tx, y + (kRowHeight - 15) / 2.0);
+      } else {
+        draw_tv_glyph(cr, tx, y + (kRowHeight - 15) / 2.0);
+      }
       tx += 21;
     }
     if (row.favorite) {

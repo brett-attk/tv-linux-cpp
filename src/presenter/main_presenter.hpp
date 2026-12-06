@@ -40,8 +40,12 @@ class MainPresenter {
   void rebuild_schedule();
   /** Settings → Jellyfin Server…: sign in or out. */
   void jellyfin_server();
-  /** Settings → New Virtual Channel… */
+  /** Settings → New Virtual Channel… (video, from Jellyfin) */
   void new_virtual_channel();
+  /** Settings → Navidrome Server…: sign in or out. */
+  void navidrome_server();
+  /** Settings → New Music Channel… (from Navidrome) */
+  void new_music_channel();
   /** View → TV Guide (G). */
   void show_guide();
   void show_about_dialog();
@@ -55,8 +59,9 @@ class MainPresenter {
   void on_video_realize();
   void reload_list(const std::optional<std::string>& select_id = std::nullopt);
   std::optional<Channel> selected_channel() const;
-  /** Asks the user to sign in if needed; true once signed in. */
-  bool ensure_jellyfin();
+  /** Asks the user to sign in to `kind`'s server if needed; true once signed in. */
+  bool ensure_signed_in(Provider kind);
+  void new_channel(Provider kind);
   void edit_virtual_channel(const Channel& channel);
   /** The channels that are not virtual (for the HDHomeRun guide and signal). */
   std::vector<Channel> stream_channels() const;
@@ -77,6 +82,8 @@ class MainPresenter {
   ChannelStore store_;
   MpvPlayer player_;
   std::optional<Channel> current_;
+  JellyfinAuth jellyfin_auth_;
+  NavidromeAuth navidrome_auth_;
   bool ui_fullscreen_ = false;
   bool player_ready_ = false;
   bg::LifetimePtr life_ = bg::Lifetime::create();

@@ -10,7 +10,7 @@ add_executable(tv_core_tests
   test_core.cpp test_log.cpp test_discover.cpp test_guide.cpp test_signal.cpp
   test_async.cpp test_controllers.cpp test_http.cpp test_player.cpp
   test_jellyfin.cpp test_virtual_schedule.cpp test_virtual_controller.cpp
-  test_virtual_card.cpp)
+  test_virtual_card.cpp test_navidrome.cpp)
 target_link_libraries(tv_core_tests PRIVATE tv_core tv_async tv_player Catch2::Catch2WithMain)
 target_include_directories(tv_core_tests PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_compile_definitions(tv_core_tests PRIVATE TV_CPP_SOURCE_DIR="${CMAKE_SOURCE_DIR}")

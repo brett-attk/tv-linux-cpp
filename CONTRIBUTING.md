@@ -14,8 +14,9 @@ ctest --test-dir build --output-on-failure
 
 ## Code layout
 
-- **Model** (`src/model/`, library `tv_core`): persistence, HDHomeRun and
-  Jellyfin clients, virtual-channel scheduling — no GTK, fully unit-tested
+- **Model** (`src/model/`, library `tv_core`): persistence, HDHomeRun,
+  Jellyfin and Navidrome clients, media providers, virtual-channel
+  scheduling — no GTK, fully unit-tested
 - **Controllers** (`src/presenter/*_controller.*`, `virtual_card.*`, library
   `tv_async`): timers and background work on GLib (guide, signal, virtual
   channels); no widgets, testable with fakes through their `Deps` struct
@@ -33,6 +34,22 @@ watchdog logs `UI thread unresponsive for N ms` when this is broken.
 Examples: virtual channel files load and save in the background, and a
 schedule is saved only when it is extended (about daily), not on every
 change.
+
+### Media providers
+
+Virtual (video) and music channels share one engine: the schedule
+(`model/virtual_channel.*`), the tuner (`VirtualController`) and the wizard
+(`view/virtual_wizard.*`). What differs per server lives behind
+`MediaProvider` (`model/media_provider.hpp`): which kinds of source it offers,
+listing the library, resolving a channel's items, the stream (and cover) URL
+of an item, and why an item failed to play. `JellyfinProvider` and
+`NavidromeProvider` implement it; each is an immutable snapshot of one
+sign-in, replaced through `VirtualController::set_provider()` after signing
+in or out, so it is safe to use from worker threads. A channel's
+`VirtualChannelDef::provider` picks its provider; its URL scheme
+(`tvcpp-virtual:` or `tvcpp-music:`) picks its group in the channel list.
+To add a server, implement the interface, add a `Provider` value and wire
+its sign-in in `MainPresenter`. Controller tests inject fake providers.
 
 Prefer matching existing style: C++17, focused changes, no drive-by refactors.
 

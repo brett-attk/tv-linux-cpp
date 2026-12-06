@@ -1,7 +1,7 @@
 #pragma once
 
 #include "infra/background.hpp"
-#include "model/jellyfin.hpp"
+#include "model/media_provider.hpp"
 #include "model/virtual_channel.hpp"
 
 #include <map>
@@ -15,17 +15,18 @@
 namespace tv {
 
 /**
- * Settings → New Virtual Channel… (and Edit… on a virtual channel): a short
- * wizard that asks what should air (genres, shows, movies or a collection),
- * which ones, the channel's name, order and break length, then previews the
- * first hours of the schedule. Library lookups run in the background.
+ * Settings → New Virtual Channel… / New Music Channel… (and Edit… on such a
+ * channel): a short wizard that asks what should air (shows, movies, genres
+ * or a collection; or playlists, artists, albums or genres for music), which
+ * ones, the channel's name, order and breaks, then previews the first hours
+ * of the schedule. Library lookups run in the background through `source`.
  *
  * run() returns RESPONSE_OK when the user chose Create/Save; definition()
  * and pool() then describe the channel (the pool is already resolved).
  */
 class VirtualWizard : public Gtk::Dialog {
  public:
-  VirtualWizard(Gtk::Window& parent, const JellyfinAuth& auth,
+  VirtualWizard(Gtk::Window& parent, ProviderPtr source,
                 const VirtualChannelDef* existing = nullptr);
   ~VirtualWizard() override;
 
@@ -37,11 +38,8 @@ class VirtualWizard : public Gtk::Dialog {
   static constexpr int kBack = 1;
   static constexpr int kNext = 2;
 
-  struct Choice {
-    std::string id;
-    std::string label;
-    std::string detail;
-  };
+  using Choice = LibraryEntry;
+  static constexpr int kKindCount = 4;
 
   class Columns : public Gtk::TreeModel::ColumnRecord {
    public:
@@ -80,7 +78,9 @@ class VirtualWizard : public Gtk::Dialog {
   void on_preview(int request, std::optional<std::vector<PoolItem>> pool,
                   const std::string& error);
 
-  JellyfinAuth auth_;
+  ProviderPtr source_;
+  bool music_ = false;
+  std::vector<SourceKind> kinds_;  // one per kind radio
   bool editing_ = false;
   VirtualChannelDef base_;  // vid, seed, created
   VirtualChannelDef result_;
@@ -104,11 +104,8 @@ class VirtualWizard : public Gtk::Dialog {
   Gtk::Button* back_btn_ = nullptr;
   Gtk::Button* next_btn_ = nullptr;
 
-  // Kind page
-  Gtk::RadioButton genre_radio_{"Movies by _genre", true};
-  Gtk::RadioButton series_radio_{"Pick _TV shows", true};
-  Gtk::RadioButton movie_radio_{"Pick _movies", true};
-  Gtk::RadioButton collection_radio_{"A _collection or playlist", true};
+  // Kind page: one radio per entry of kinds_.
+  Gtk::RadioButton kind_radios_[kKindCount];
 
   // Pick page
   Gtk::Label pick_title_;
@@ -121,10 +118,11 @@ class VirtualWizard : public Gtk::Dialog {
 
   // Options page
   Gtk::Entry name_entry_;
-  Gtk::RadioButton sequential_radio_{"_Sequential: episodes in order, shows taking turns", true};
+  Gtk::RadioButton sequential_radio_;
   Gtk::RadioButton shuffle_radio_{"S_huffle: a random mix that stays the same once planned",
                                   true};
-  Gtk::SpinButton break_spin_;
+  Gtk::SpinButton break_spin_;        // break length, minutes
+  Gtk::SpinButton break_every_spin_;  // music: minutes of songs between breaks
 
   // Preview page
   Gtk::Label preview_summary_;

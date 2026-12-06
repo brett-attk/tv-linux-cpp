@@ -235,16 +235,20 @@ TEST_CASE("virtual channels are grouped at the top", "[store]") {
   auto v1 = store.add("V1", tv::virtual_url("v1"));
   auto b = store.add("B", "http://example/b");
   auto v2 = store.add("V2", tv::virtual_url("v2"));
+  auto m1 = store.add("M1", tv::music_url("m1"));
+  auto m2 = store.add("M2", tv::music_url("m2"));
   store.set_favorite(b.id, true);
   store.set_favorite(v2.id, true);
+  store.set_favorite(m2.id, true);
 
   std::vector<std::string> names;
   for (const auto& c : store.list()) {
     names.push_back(c.name);
   }
-  // Virtual first (favorite first), then the rest (favorite first).
-  REQUIRE(names == std::vector<std::string>{"V2", "V1", "B", "A"});
-  REQUIRE(store.neighbor(v1.id, 1)->id == b.id);   // Next crosses into the rest
+  // Virtual, then music, then the rest; favorites first within each group.
+  REQUIRE(names == std::vector<std::string>{"V2", "V1", "M2", "M1", "B", "A"});
+  REQUIRE(store.neighbor(v1.id, 1)->id == m2.id);  // Next crosses into music
+  REQUIRE(store.neighbor(m1.id, 1)->id == b.id);   // and into the rest
   REQUIRE(store.neighbor(v2.id, -1)->id == a.id);  // and wraps around
   fs::remove_all(tmp);
 }

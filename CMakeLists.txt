@@ -64,6 +64,10 @@ add_library(tv_core STATIC
   src/model/hdhr_guide.cpp
   src/model/hdhr_signal.cpp
   src/model/jellyfin.cpp
+  src/model/md5.cpp
+  src/model/lan_scan.cpp
+  src/model/navidrome.cpp
+  src/model/media_provider.cpp
   src/model/virtual_channel.cpp
 )
 target_include_directories(tv_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
@@ -100,7 +104,7 @@ add_executable(tv-cpp
   src/view/playback_bar.cpp
   src/view/dialogs.cpp
   src/view/import_dialog.cpp
-  src/view/jellyfin_dialog.cpp
+  src/view/server_dialog.cpp
   src/view/virtual_wizard.cpp
   src/view/guide_grid.cpp
   src/infra/theme.cpp

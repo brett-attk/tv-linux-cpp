@@ -18,7 +18,9 @@ struct Paths {
   static fs::path guide_cache_file();
   /** Jellyfin server and access token (owner-only; never the password). */
   static fs::path jellyfin_file();
-  /** One <id>.json per virtual channel: its definition and schedule. */
+  /** Navidrome server, user and Subsonic token+salt (owner-only; never the password). */
+  static fs::path navidrome_file();
+  /** One <id>.json per virtual (video or music) channel: its definition and schedule. */
   static fs::path virtual_dir();
   // Pre-spdlog log file; no longer written, only mentioned at startup.
   static fs::path legacy_error_log_file();

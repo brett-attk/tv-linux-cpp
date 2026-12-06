@@ -35,7 +35,8 @@ struct SplitMix {
 };
 
 std::optional<SourceKind> source_kind(const std::string& s) {
-  for (auto k : {SourceKind::Genre, SourceKind::Series, SourceKind::Movie, SourceKind::Collection}) {
+  for (auto k : {SourceKind::Genre, SourceKind::Series, SourceKind::Movie, SourceKind::Collection,
+                 SourceKind::Artist, SourceKind::Album, SourceKind::Playlist}) {
     if (s == to_string(k)) {
       return k;
     }
@@ -73,6 +74,9 @@ json to_json(const VirtualChannel& ch) {
     if (!p.overview.empty()) {
       item["overview"] = p.overview;
     }
+    if (!p.art_id.empty()) {
+      item["art"] = p.art_id;
+    }
     pool.push_back(std::move(item));
   }
   json schedule = json::array();
@@ -96,7 +100,9 @@ json to_json(const VirtualChannel& ch) {
       {"sources", std::move(sources)},
       {"order", to_string(ch.def.order)},
       {"seed", ch.def.seed},
+      {"provider", to_string(ch.def.provider)},
       {"filler_seconds", ch.def.filler_seconds},
+      {"break_every_seconds", ch.def.break_every_seconds},
       {"created", ch.def.created},
       {"pool_updated", ch.pool_updated},
       {"pool", std::move(pool)},
@@ -104,7 +110,8 @@ json to_json(const VirtualChannel& ch) {
        {{"round", ch.cursor.round},
         {"index", ch.cursor.index},
         {"last_item_id", ch.cursor.last_item_id},
-        {"round_avoid", ch.cursor.round_avoid}}},
+        {"round_avoid", ch.cursor.round_avoid},
+        {"since_break", ch.cursor.since_break}}},
       {"schedule", std::move(schedule)},
   };
 }
@@ -116,6 +123,11 @@ VirtualChannel from_json(const json& data) {
   ch.def.order = str(data, "order") == to_string(PlayOrder::Shuffle) ? PlayOrder::Shuffle
                                                                      : PlayOrder::Sequential;
   ch.def.seed = num<std::uint64_t>(data, "seed", 0);
+  // Files from before music channels have no provider: they are Jellyfin.
+  ch.def.provider = str(data, "provider") == to_string(Provider::Navidrome) ? Provider::Navidrome
+                                                                            : Provider::Jellyfin;
+  ch.def.break_every_seconds =
+      std::max<std::int64_t>(0, num<std::int64_t>(data, "break_every_seconds", 0));
   ch.def.filler_seconds =
       std::max<std::int64_t>(0, num<std::int64_t>(data, "filler_seconds", kDefaultFillerSeconds));
   ch.def.created = num<std::int64_t>(data, "created", 0);
@@ -145,6 +157,7 @@ VirtualChannel from_json(const json& data) {
       item.episode = num<int>(p, "number", -1);
       item.runtime = num<std::int64_t>(p, "runtime", 0);
       item.overview = str(p, "overview");
+      item.art_id = str(p, "art");
       if (!item.id.empty() && item.runtime > 0) {
         ch.pool.push_back(std::move(item));
       }
@@ -155,6 +168,7 @@ VirtualChannel from_json(const json& data) {
     ch.cursor.index = num<std::int64_t>(*it, "index", -1);
     ch.cursor.last_item_id = str(*it, "last_item_id");
     ch.cursor.round_avoid = str(*it, "round_avoid");
+    ch.cursor.since_break = std::max<std::int64_t>(0, num<std::int64_t>(*it, "since_break", 0));
   }
   if (const auto it = data.find("schedule"); it != data.end() && it->is_array()) {
     for (const auto& e : *it) {
@@ -210,6 +224,24 @@ PoolItem pool_item(const JellyfinItem& item) {
 
 }  // namespace
 
+const char* to_string(Provider provider) {
+  return provider == Provider::Navidrome ? "navidrome" : "jellyfin";
+}
+
+VirtualChannelDef default_def(Provider provider) {
+  VirtualChannelDef def;
+  def.provider = provider;
+  if (provider == Provider::Navidrome) {
+    def.filler_seconds = kMusicFillerSeconds;
+    def.break_every_seconds = kMusicBreakEvery;
+  }
+  return def;
+}
+
+std::int64_t schedule_horizon(const VirtualChannelDef& def) {
+  return def.music() ? kMusicScheduleHorizon : kScheduleHorizon;
+}
+
 const char* to_string(SourceKind kind) {
   switch (kind) {
     case SourceKind::Genre:
@@ -220,6 +252,12 @@ const char* to_string(SourceKind kind) {
       return "movie";
     case SourceKind::Collection:
       return "collection";
+    case SourceKind::Artist:
+      return "artist";
+    case SourceKind::Album:
+      return "album";
+    case SourceKind::Playlist:
+      return "playlist";
   }
   return "series";
 }
@@ -360,6 +398,10 @@ std::vector<PoolItem> build_pool(const VirtualChannelDef& def, const JellyfinCli
           expand(item);
         }
         break;
+      case SourceKind::Artist:
+      case SourceKind::Album:
+      case SourceKind::Playlist:
+        break;  // music sources; not Jellyfin's
     }
   }
   TV_LOG_INFO(log::kVirtual, "Channel '{}': {} playable item(s) from {} source(s)", def.name,
@@ -382,6 +424,13 @@ std::vector<const PoolItem*> play_order(const VirtualChannelDef& def,
     }
     if (order.size() > 1 && !avoid_first.empty() && order.front()->id == avoid_first) {
       std::swap(order[0], order[1 + rng.below(order.size() - 1)]);
+    }
+    return order;
+  }
+  if (def.music()) {
+    // Sequential music: the order the songs were gathered in.
+    for (const auto& item : pool) {
+      order.push_back(&item);
     }
     return order;
   }
@@ -473,13 +522,19 @@ void extend_schedule(VirtualChannel& ch, std::int64_t until, std::int64_t start)
     cur.index = static_cast<std::int64_t>(next);
     cur.last_item_id = item.id;
     ++next;
-    if (ch.def.filler_seconds > 0) {
+    cur.since_break += item.runtime;
+    const bool break_due =
+        ch.def.break_every_seconds <= 0 || cur.since_break >= ch.def.break_every_seconds;
+    if (ch.def.filler_seconds > 0 && break_due) {
       ScheduleEntry filler;
       filler.start = t;
       filler.end = t + ch.def.filler_seconds;
       filler.filler = true;
       ch.schedule.push_back(std::move(filler));
       t += ch.def.filler_seconds;
+    }
+    if (break_due) {
+      cur.since_break = 0;
     }
   }
 }
@@ -494,9 +549,10 @@ bool update_schedule(VirtualChannel& ch, std::int64_t now) {
     ch.schedule.erase(ch.schedule.begin(), first_kept);
   }
   bool extended = false;
-  if (ch.schedule.empty() || ch.schedule.back().end < now + kScheduleRefill) {
+  const auto horizon = schedule_horizon(ch.def);
+  if (ch.schedule.empty() || ch.schedule.back().end < now + horizon - kScheduleRefillMargin) {
     const auto before = ch.schedule.size();
-    extend_schedule(ch, now + kScheduleHorizon, now);
+    extend_schedule(ch, now + horizon, now);
     extended = ch.schedule.size() != before;
   }
   return extended;
@@ -520,8 +576,13 @@ void truncate_schedule(VirtualChannel& ch, std::int64_t now) {
       break;
     }
   }
+  // Music aired since the last break that was kept.
+  ch.cursor.since_break = 0;
+  for (auto it = sched.rbegin(); it != sched.rend() && !it->filler; ++it) {
+    ch.cursor.since_break += it->end - it->start;
+  }
   if (last.empty()) {
-    ch.cursor = ScheduleCursor{ch.cursor.round, -1, {}, ch.cursor.round_avoid};
+    ch.cursor = ScheduleCursor{ch.cursor.round, -1, {}, ch.cursor.round_avoid, 0};
   } else {
     // Found by id in the current round's order; index 0 is only a hint.
     ch.cursor.last_item_id = last;

@@ -7,7 +7,7 @@
 #include "view/dialogs.hpp"
 #include "view/guide_grid.hpp"
 #include "view/import_dialog.hpp"
-#include "view/jellyfin_dialog.hpp"
+#include "view/server_dialog.hpp"
 #include "view/virtual_wizard.hpp"
 #include "view/main_window.hpp"
 #include "view/playback_bar.hpp"
@@ -73,12 +73,18 @@ MainPresenter::MainPresenter(MainWindow& window)
     return player_.play(url, options);
   };
   virtual_deps.show_card = [this](const std::string& text) { return player_.show_card(text); };
+  virtual_deps.show_overlay = [this](std::optional<std::string> text) {
+    player_.set_overlay(std::move(text));
+  };
   virtual_deps.seek = [this](double seconds) { player_.seek_to(seconds); };
   virtual_deps.query_position = [this](std::function<void(std::optional<double>)> done) {
     player_.query_position(std::move(done));
   };
   virtual_ = std::make_unique<VirtualController>(std::move(virtual_deps));
-  virtual_->set_auth(load_jellyfin_auth());
+  jellyfin_auth_ = load_jellyfin_auth();
+  navidrome_auth_ = load_navidrome_auth();
+  virtual_->set_provider(std::make_shared<JellyfinProvider>(jellyfin_auth_));
+  virtual_->set_provider(std::make_shared<NavidromeProvider>(navidrome_auth_));
   virtual_->set_channels(store_.list());
   // mpv reports on its own thread; hand events to the tuner on the UI thread.
   player_.set_media_handler([life = life_, this](const MediaEvent& event) {
@@ -521,14 +527,37 @@ void MainPresenter::remove_channel() {
 }
 
 void MainPresenter::jellyfin_server() {
-  JellyfinLoginDialog dialog(window_, virtual_->auth());
+  ServerLoginDialog::Config config;
+  config.service = "Jellyfin";
+  config.placeholder = "http://192.168.1.40:8096";
+  config.purpose = "Sign in to use your Jellyfin library for virtual channels.";
+  config.signed_in = jellyfin_auth_.signed_in();
+  config.server_url = jellyfin_auth_.server_url;
+  config.server_name = jellyfin_auth_.server_name;
+  config.user_name = jellyfin_auth_.user_name;
+  config.discover = [] {
+    std::vector<ServerLoginDialog::Server> out;
+    for (const auto& server : discover_jellyfin_servers()) {
+      out.push_back({server.label(), server.address});
+    }
+    return out;
+  };
+  config.normalize = [](const std::string& url) { return normalize_jellyfin_url(url); };
+  // Written on the dialog's worker before it reports success; read after run().
+  auto signed_in = std::make_shared<JellyfinAuth>();
+  config.sign_in = [signed_in, device = jellyfin_auth_.device_id](
+                       const std::string& server, const std::string& user,
+                       const std::string& password) {
+    *signed_in = JellyfinClient::sign_in(server, user, password, device);
+  };
+  ServerLoginDialog dialog(window_, std::move(config));
   const int response = dialog.run();
   dialog.hide();
   JellyfinAuth auth;
   if (response == Gtk::RESPONSE_OK) {
-    auth = dialog.result();
-  } else if (response == JellyfinLoginDialog::kSignOut) {
-    const JellyfinAuth old = virtual_->auth();
+    auth = *signed_in;
+  } else if (response == ServerLoginDialog::kSignOut) {
+    const JellyfinAuth old = jellyfin_auth_;
     bg::run("jf-sign-out", [old] { JellyfinClient(old).sign_out(); });
     // Keep the address, name and device id so signing in again is quick.
     auth.server_url = old.server_url;
@@ -547,31 +576,93 @@ void MainPresenter::jellyfin_server() {
     window_.show_error("Could not save the Jellyfin sign-in: " + std::string(exc.what()) +
                        "\nDetails: " + log::file_path().string());
   }
-  virtual_->set_auth(std::move(auth));
+  jellyfin_auth_ = auth;
+  virtual_->set_provider(std::make_shared<JellyfinProvider>(std::move(auth)));
 }
 
-bool MainPresenter::ensure_jellyfin() {
-  if (!virtual_->auth().signed_in()) {
-    jellyfin_server();
-  }
-  return virtual_->auth().signed_in();
-}
-
-void MainPresenter::new_virtual_channel() {
-  if (!ensure_jellyfin()) {
+void MainPresenter::navidrome_server() {
+  ServerLoginDialog::Config config;
+  config.service = "Navidrome";
+  config.placeholder = "http://192.168.1.40:4533";
+  config.purpose = "Sign in to use your Navidrome library for music channels.";
+  config.signed_in = navidrome_auth_.signed_in();
+  config.server_url = navidrome_auth_.server_url;
+  config.server_name = navidrome_auth_.server_name;
+  config.user_name = navidrome_auth_.user;
+  config.discover = [] {
+    std::vector<ServerLoginDialog::Server> out;
+    for (const auto& server : discover_navidrome_servers()) {
+      out.push_back({server.label(), server.address});
+    }
+    return out;
+  };
+  config.normalize = [](const std::string& url) { return normalize_navidrome_url(url); };
+  auto signed_in = std::make_shared<NavidromeAuth>();
+  config.sign_in = [signed_in](const std::string& server, const std::string& user,
+                               const std::string& password) {
+    *signed_in = NavidromeClient::sign_in(server, user, password);
+  };
+  ServerLoginDialog dialog(window_, std::move(config));
+  const int response = dialog.run();
+  dialog.hide();
+  NavidromeAuth auth;
+  if (response == Gtk::RESPONSE_OK) {
+    auth = *signed_in;
+  } else if (response == ServerLoginDialog::kSignOut) {
+    // Subsonic has no sessions to end: forgetting the token is signing out.
+    auth.server_url = navidrome_auth_.server_url;
+    auth.server_name = navidrome_auth_.server_name;
+    auth.user = navidrome_auth_.user;
+    TV_LOG_INFO(log::kPresenter, "Signed out of Navidrome");
+  } else {
     return;
   }
-  VirtualWizard wizard(window_, virtual_->auth());
+  try {
+    save_navidrome_auth(auth);
+  } catch (const std::exception& exc) {
+    TV_LOG_ERROR(log::kPresenter, "Could not save the Navidrome sign-in: {}",
+                 log::describe(exc));
+    window_.show_error("Could not save the Navidrome sign-in: " + std::string(exc.what()) +
+                       "\nDetails: " + log::file_path().string());
+  }
+  navidrome_auth_ = auth;
+  virtual_->set_provider(std::make_shared<NavidromeProvider>(std::move(auth)));
+}
+
+bool MainPresenter::ensure_signed_in(Provider kind) {
+  auto signed_in = [&] {
+    const auto p = virtual_->provider(kind);
+    return p && p->signed_in();
+  };
+  if (!signed_in()) {
+    if (kind == Provider::Navidrome) {
+      navidrome_server();
+    } else {
+      jellyfin_server();
+    }
+  }
+  return signed_in();
+}
+
+void MainPresenter::new_virtual_channel() { new_channel(Provider::Jellyfin); }
+
+void MainPresenter::new_music_channel() { new_channel(Provider::Navidrome); }
+
+void MainPresenter::new_channel(Provider kind) {
+  if (!ensure_signed_in(kind)) {
+    return;
+  }
+  VirtualWizard wizard(window_, virtual_->provider(kind));
   const int response = wizard.run();
   wizard.hide();
   if (response != Gtk::RESPONSE_OK) {
     return;
   }
   const auto def = wizard.definition();
-  auto [channel, err] = try_store_write<Channel>(
-      [&] { return store_.add(def.name, virtual_url(def.vid)); });
+  const auto url = def.music() ? music_url(def.vid) : virtual_url(def.vid);
+  auto [channel, err] = try_store_write<Channel>([&] { return store_.add(def.name, url); });
   if (err || !channel) {
-    TV_LOG_ERROR(log::kPresenter, "Failed to save the new virtual channel: {}",
+    TV_LOG_ERROR(log::kPresenter, "Failed to save the new channel: {}",
                  err ? err->what() : "unknown error");
     window_.show_error("Could not save channel: " +
                        std::string(err ? err->what() : "unknown error") +
@@ -584,7 +675,8 @@ void MainPresenter::new_virtual_channel() {
 }
 
 void MainPresenter::edit_virtual_channel(const Channel& channel) {
-  if (!ensure_jellyfin()) {
+  const auto kind = is_music(channel) ? Provider::Navidrome : Provider::Jellyfin;
+  if (!ensure_signed_in(kind)) {
     return;
   }
   const auto vid = virtual_id(channel);
@@ -592,11 +684,12 @@ void MainPresenter::edit_virtual_channel(const Channel& channel) {
   if (const auto* existing = virtual_->find(vid)) {
     def = existing->def;
   } else {  // the file went missing: start over under the same id
+    def = default_def(kind);
     def.vid = vid;
     def.name = channel.name;
     def.seed = new_virtual_seed();
   }
-  VirtualWizard wizard(window_, virtual_->auth(), &def);
+  VirtualWizard wizard(window_, virtual_->provider(kind), &def);
   const int response = wizard.run();
   wizard.hide();
   if (response != Gtk::RESPONSE_OK) {
@@ -636,6 +729,7 @@ void MainPresenter::show_guide() {
             row.name = channel.name;
             row.favorite = channel.favorite;
             row.virtual_channel = is_virtual(channel);
+            row.music = is_music(channel);
             if (row.virtual_channel) {
               row.programs = virtual_->programs(virtual_id(channel), from, to);
             } else if (guide_) {

@@ -2,6 +2,7 @@
 #include "infra/mpv_player.hpp"
 #include "test_support.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <mutex>
 #include <optional>
@@ -204,4 +205,59 @@ TEST_CASE("player starts live media at an offset and reports its events",
   REQUIRE_FALSE(logs.contains("tok-SECRET"));
   REQUIRE(logs.contains("live mode on"));
   REQUIRE(logs.contains("live mode off"));
+}
+
+TEST_CASE("player shows a cover beside audio and a panel over it", "[player][x11][music]") {
+  HiddenWindow win;
+  if (!win.display) {
+    SKIP("no X display");
+  }
+  test::LogCapture logs;
+  // A 4x4 grey PPM: the smallest picture mpv's image demuxer reads.
+  std::string ppm = "P6\n4 4\n255\n";
+  ppm.append(48, '\x80');
+  test::LocalHttpServer server([ppm](const std::string& path) {
+    if (path.rfind("/cover.ppm", 0) == 0) {
+      return "HTTP/1.1 200 OK\r\nContent-Type: image/x-portable-pixmap\r\nContent-Length: " +
+             std::to_string(ppm.size()) + "\r\nConnection: close\r\n\r\n" + ppm;
+    }
+    return std::string("HTTP/1.1 404 X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+  });
+  std::mutex m;
+  std::vector<tv::MediaEvent> events;
+  auto loaded = [&](int gen) {
+    std::lock_guard<std::mutex> lock(m);
+    return std::any_of(events.begin(), events.end(), [&](const tv::MediaEvent& e) {
+      return e.kind == tv::MediaEvent::Kind::Loaded && e.gen == gen;
+    });
+  };
+  {
+    tv::MpvPlayer player(true);
+    player.set_media_handler([&](const tv::MediaEvent& e) {
+      std::lock_guard<std::mutex> lock(m);
+      events.push_back(e);
+    });
+    player.attach(static_cast<int64_t>(win.window));
+
+    tv::PlayOptions music;
+    music.live = true;
+    music.start = 5.0;
+    music.cover_url = server.base() + "/cover.ppm?id=al-1&t=tok-SECRET";
+    const int gen = player.play("av://lavfi:sine=f=440:duration=30", music);
+    player.set_overlay(std::string("{\\an7\\pos(700,140)}NOW PLAYING"));
+    REQUIRE(test::pump_until([&] { return loaded(gen); }, 5s));
+    REQUIRE(test::pump_until([&] { return server.requests() >= 1; }, 5s));
+    REQUIRE(server.paths().front().rfind("/cover.ppm?id=al-1", 0) == 0);
+    player.set_overlay(std::nullopt);
+
+    // The next media has no cover: nothing more is fetched.
+    const int next = player.play("av://lavfi:sine=f=220:duration=30");
+    REQUIRE(test::pump_until([&] { return loaded(next); }, 5s));
+    test::pump_for(300ms);
+    REQUIRE(server.requests() == 1);
+    player.shutdown();
+  }
+  REQUIRE(logs.contains("cover art"));
+  REQUIRE_FALSE(logs.contains("mpv command"));  // the overlay commands were accepted
+  REQUIRE_FALSE(logs.contains("tok-SECRET"));
 }

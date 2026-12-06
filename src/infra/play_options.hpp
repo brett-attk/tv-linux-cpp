@@ -22,6 +22,12 @@ struct PlayOptions {
    * and the OSC seek bar, which is hidden) until the next play().
    */
   bool live = false;
+  /**
+   * Picture shown while audio-only media plays (a music channel's album
+   * cover), drawn left of centre to leave room for a track panel. May carry
+   * credentials, like the media URL; reset for the next play().
+   */
+  std::string cover_url;
 };
 
 /** What happened to the media started by play() / show_card() number `gen`. */

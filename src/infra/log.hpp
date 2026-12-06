@@ -39,6 +39,7 @@ inline constexpr const char* kLibMpv = "libmpv";  // libmpv's own messages
 inline constexpr const char* kHdhr = "hdhr";
 inline constexpr const char* kNet = "net";
 inline constexpr const char* kJellyfin = "jellyfin";
+inline constexpr const char* kNavidrome = "navidrome";
 inline constexpr const char* kVirtual = "virtual";  // virtual channels
 inline constexpr const char* kStore = "store";
 inline constexpr const char* kSettings = "settings";

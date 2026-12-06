@@ -42,6 +42,12 @@ class MpvPlayer {
    * showing only the text changes and the generation stays the same.
    */
   int show_card(const std::string& ass_text);
+  /**
+   * An ASS text panel over whatever is playing (a music channel's track
+   * card); nullopt removes it. play(), show_card() and stop() remove it too,
+   * so set it after play().
+   */
+  void set_overlay(std::optional<std::string> ass_text);
   void stop();
   /** Jumps to `seconds` into the current file (used to stay on schedule). */
   void seek_to(double seconds);
@@ -79,6 +85,7 @@ class MpvPlayer {
   void run_worker();
   void submit(Job job);
   void apply_media(int gen);
+  void apply_overlay();
   void apply_live(mpv_handle* player, bool live);
   void emit_media(MediaEvent::Kind kind, std::string message = {});
   void apply_audio_state();
@@ -100,6 +107,7 @@ class MpvPlayer {
   std::optional<std::string> media_url_;
   PlayOptions media_options_;
   std::optional<std::string> card_text_;  // set while a card is the media
+  std::optional<std::string> overlay_text_;  // panel over the media
   int media_gen_ = 0;
   // Worker thread only: what mpv currently has loaded.
   bool card_loaded_ = false;

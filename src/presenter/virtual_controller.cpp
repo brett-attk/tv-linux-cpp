@@ -17,27 +17,18 @@ std::int64_t system_clock() { return static_cast<std::int64_t>(std::time(nullptr
 
 constexpr const char* kComingUp = "Coming up next";
 
+const PoolItem* pool_item(const VirtualChannel& ch, const std::string& id) {
+  const auto it = std::find_if(ch.pool.begin(), ch.pool.end(),
+                               [&](const PoolItem& p) { return p.id == id; });
+  return it == ch.pool.end() ? nullptr : &*it;
+}
+
 }  // namespace
 
 VirtualController::Deps VirtualController::default_deps() {
   Deps deps;
   deps.dir = Paths::virtual_dir();
   deps.clock = system_clock;
-  deps.fetch_pool = [](const VirtualChannelDef& def, const JellyfinAuth& auth) {
-    const JellyfinClient client(auth);
-    return build_pool(def, client);
-  };
-  deps.check_item = [](const std::string& item_id, const JellyfinAuth& auth) {
-    try {
-      const JellyfinClient client(auth);
-      return client.items_by_id({item_id}).empty() ? ItemStatus::Missing : ItemStatus::Ok;
-    } catch (const JellyfinError& exc) {
-      if (exc.unauthorized()) {
-        return ItemStatus::Unauthorized;
-      }
-      return exc.connectivity() ? ItemStatus::Unreachable : ItemStatus::Error;
-    }
-  };
   return deps;
 }
 
@@ -99,19 +90,45 @@ VirtualController::~VirtualController() {
 
 // ---- channels -------------------------------------------------------------------
 
-void VirtualController::set_auth(JellyfinAuth auth) {
-  const bool was_signed_in = auth_.signed_in();
-  auth_ = std::move(auth);
-  if (was_signed_in != auth_.signed_in()) {
-    TV_LOG_INFO(log::kVirtual, "Jellyfin {}; virtual channels {}",
-                auth_.signed_in() ? "signed in" : "signed out",
-                auth_.signed_in() ? "can play" : "show a sign-in card");
+void VirtualController::set_provider(ProviderPtr provider) {
+  if (!provider) {
+    return;
   }
+  const auto kind = provider->kind();
+  const auto old = providers_.find(kind);
+  const bool was_signed_in = old != providers_.end() && old->second && old->second->signed_in();
+  const bool now_signed_in = provider->signed_in();
+  if (was_signed_in != now_signed_in) {
+    TV_LOG_INFO(log::kVirtual, "{} {}; its channels {}", provider->service_name(),
+                now_signed_in ? "signed in" : "signed out",
+                now_signed_in ? "can play" : "show a sign-in card");
+  }
+  providers_[kind] = std::move(provider);
   last_attempt_.clear();
   housekeeping(deps_.clock());
-  if (tuned_ && (!was_signed_in || !auth_.signed_in() || showing_ == Showing::Card)) {
+  const auto* tuned = tuned_ ? tuned_channel() : nullptr;
+  if (tuned && tuned->def.provider == kind &&
+      (!was_signed_in || !now_signed_in || showing_ == Showing::Card)) {
     play_now();
   }
+}
+
+ProviderPtr VirtualController::provider(Provider kind) const {
+  const auto it = providers_.find(kind);
+  return it == providers_.end() ? nullptr : it->second;
+}
+
+bool VirtualController::signed_in(const VirtualChannelDef& def) const {
+  const auto p = provider(def.provider);
+  return p && p->signed_in();
+}
+
+std::string VirtualController::service_name(const VirtualChannelDef& def) const {
+  return def.music() ? "Navidrome" : "Jellyfin";
+}
+
+std::string VirtualController::sign_in_hint(const VirtualChannelDef& def) const {
+  return std::string("Settings \xe2\x86\x92 ") + service_name(def) + " Server\xe2\x80\xa6";
 }
 
 void VirtualController::set_channels(const std::vector<Channel>& channels) {
@@ -159,7 +176,7 @@ void VirtualController::update(VirtualChannelDef def, std::vector<PoolItem> pool
   ch.pool = std::move(pool);
   ch.pool_updated = now;
   truncate_schedule(ch, now);
-  extend_schedule(ch, now + kScheduleHorizon, now);
+  extend_schedule(ch, now + schedule_horizon(ch.def), now);
   TV_LOG_INFO(log::kVirtual, "Updated virtual channel '{}'; replanned from now on",
               ch.def.name);
   save(ch.def.vid);
@@ -174,10 +191,10 @@ void VirtualController::rebuild(const std::string& vid) {
   TV_LOG_INFO(log::kVirtual, "Rebuilding the schedule of '{}'", it->second.def.name);
   const auto now = deps_.clock();
   truncate_schedule(it->second, now);
-  extend_schedule(it->second, now + kScheduleHorizon, now);  // with the pool we have
+  extend_schedule(it->second, now + schedule_horizon(it->second.def), now);  // with the pool we have
   save(vid);
   apply();
-  if (auth_.signed_in()) {
+  if (signed_in(it->second.def)) {
     refresh_pool(vid, true);
   }
 }
@@ -227,7 +244,7 @@ void VirtualController::housekeeping(std::int64_t now) {
     if (update_schedule(ch, now)) {
       save(vid);
     }
-    if (auth_.signed_in() && (ch.pool.empty() || now - ch.pool_updated >= kPoolRefreshInterval)) {
+    if (signed_in(ch.def) && (ch.pool.empty() || now - ch.pool_updated >= kPoolRefreshInterval)) {
       const auto attempt = last_attempt_.find(vid);
       if (attempt == last_attempt_.end() || now - attempt->second >= deps_.retry_seconds) {
         refresh_pool(vid, false);
@@ -240,24 +257,24 @@ void VirtualController::refresh_pool(const std::string& vid, bool rebuild_after)
   if (rebuild_after) {
     rebuild_pending_.insert(vid);
   }
-  if (!deps_.fetch_pool || refreshing_.count(vid)) {
+  const auto it = channels_.find(vid);
+  if (it == channels_.end() || refreshing_.count(vid)) {
     return;
   }
-  const auto it = channels_.find(vid);
-  if (it == channels_.end()) {
+  auto source = provider(it->second.def.provider);
+  if (!source) {
     return;
   }
   refreshing_.insert(vid);
   last_attempt_[vid] = deps_.clock();
-  TV_LOG_DEBUG(log::kVirtual, "Refreshing the items of '{}' from Jellyfin",
-               it->second.def.name);
-  bg::run("virtual-pool", [life = life_, fetch = deps_.fetch_pool, def = it->second.def,
-                           auth = auth_, vid, this] {
+  TV_LOG_DEBUG(log::kVirtual, "Refreshing the items of '{}' from {}", it->second.def.name,
+               source->service_name());
+  bg::run("virtual-pool", [life = life_, source, def = it->second.def, vid, this] {
     std::optional<std::vector<PoolItem>> pool;
     bool unauthorized = false;
     try {
-      pool = fetch(def, auth);
-    } catch (const JellyfinError& exc) {
+      pool = source->fetch_pool(def);
+    } catch (const ProviderError& exc) {
       unauthorized = exc.unauthorized();
       TV_LOG_WARN(log::kVirtual, "Could not refresh '{}': {}", def.name, exc.what());
     } catch (const std::exception& exc) {
@@ -282,14 +299,14 @@ void VirtualController::on_pool(const std::string& vid,
   const auto now = deps_.clock();
   if (!pool) {
     if (unauthorized && tuned_vid_ == vid && showing_ == Showing::Card) {
-      show_card("Sign in to Jellyfin", "Settings \xe2\x86\x92 Jellyfin Server\xe2\x80\xa6", false);
+      show_sign_in(ch.def);
     }
     return;
   }
   if (pool->empty() && !ch.pool.empty()) {
     // An empty answer is more likely a library hiccup than a deliberate change.
-    TV_LOG_WARN(log::kVirtual, "Jellyfin returned no items for '{}'; keeping the old list",
-                ch.def.name);
+    TV_LOG_WARN(log::kVirtual, "{} returned no items for '{}'; keeping the old list",
+                service_name(ch.def), ch.def.name);
     ch.pool_updated = now;
     save(vid);
     return;
@@ -307,7 +324,7 @@ void VirtualController::on_pool(const std::string& vid,
   ch.pool_updated = now;
   if (rebuild) {
     truncate_schedule(ch, now);
-    extend_schedule(ch, now + kScheduleHorizon, now);
+    extend_schedule(ch, now + schedule_horizon(ch.def), now);
   } else {
     if (library_changed && !was_empty) {
       // Keep the coming week; replan the rest so new episodes appear and
@@ -315,7 +332,7 @@ void VirtualController::on_pool(const std::string& vid,
       TV_LOG_INFO(log::kVirtual, "Library changed for '{}'; replanning after {}", ch.def.name,
                   format_clock(now + kSchedulePinned));
       truncate_schedule(ch, now + kSchedulePinned);
-      extend_schedule(ch, now + kScheduleHorizon, now);
+      extend_schedule(ch, now + schedule_horizon(ch.def), now);
     }
     update_schedule(ch, now);
   }
@@ -370,7 +387,7 @@ void VirtualController::apply() {
       const auto info = virtual_now_next(*ch, now);
       std::string line = format_now_line(info);
       if (line.empty() && ch->pool.empty()) {
-        line = auth_.signed_in() ? "No playable items" : "Sign in to Jellyfin";
+        line = signed_in(ch->def) ? "No playable items" : "Sign in to " + service_name(ch->def);
       }
       deps_.show_channel(row, line, format_guide_tooltip(info));
     }
@@ -408,6 +425,7 @@ void VirtualController::untune() {
   tuned_.reset();
   tuned_vid_.clear();
   showing_ = Showing::Nothing;
+  track_card_ = false;
   entry_start_ = entry_end_ = 0;
   item_id_.clear();
   boundary_.disconnect();
@@ -424,6 +442,7 @@ void VirtualController::play_now() {
   entry_start_ = now;
   entry_end_ = 0;
   item_id_.clear();
+  track_card_ = false;
   if (!ch) {
     show_card("Off the air", "This channel's schedule is missing. Use Edit\xe2\x80\xa6", false);
     entry_end_ = now + 60;
@@ -436,9 +455,8 @@ void VirtualController::play_now() {
   const int i = entry_at(ch->schedule, now);
   if (i < 0) {
     show_card("Off the air",
-              ch->pool.empty() ? (auth_.signed_in() ? "Nothing to show yet. Try Rebuild Schedule."
-                                                    : "Sign in under Settings \xe2\x86\x92 "
-                                                      "Jellyfin Server\xe2\x80\xa6")
+              ch->pool.empty() ? (signed_in(ch->def) ? "Nothing to show yet. Try Rebuild Schedule."
+                                                     : "Sign in under " + sign_in_hint(ch->def))
                                : "Back soon.",
               false);
     entry_end_ = now + 60;
@@ -449,15 +467,23 @@ void VirtualController::play_now() {
   const auto& entry = ch->schedule[static_cast<std::size_t>(i)];
   entry_start_ = entry.start;
   entry_end_ = entry.end;
+  const auto source = provider(ch->def.provider);
   if (entry.filler) {
-    show_card(kComingUp, "", true);
-  } else if (!auth_.signed_in()) {
-    show_card("Sign in to Jellyfin", "Settings \xe2\x86\x92 Jellyfin Server\xe2\x80\xa6", false);
+    show_break();
+  } else if (!source || !source->signed_in()) {
+    show_sign_in(ch->def);
   } else {
-    const JellyfinClient client(auth_);
+    PoolItem target;
+    if (const auto* known = pool_item(*ch, entry.item_id)) {
+      target = *known;
+    } else {
+      target.id = entry.item_id;  // dropped from the library since; try anyway
+    }
+    auto request = source->media(target);
     PlayOptions options;
     options.live = true;
-    options.headers = client.stream_headers();
+    options.headers = std::move(request.headers);
+    options.cover_url = std::move(request.cover_url);
     const double offset = static_cast<double>(now - entry.start);
     if (offset >= 1.0) {
       options.start = offset;
@@ -468,7 +494,17 @@ void VirtualController::play_now() {
     TV_LOG_INFO(log::kVirtual, "On air: {}{} ({} s in)", entry.title,
                 entry.episode_title.empty() ? "" : " " + entry.episode_title,
                 static_cast<long long>(offset));
-    gen_ = deps_.play ? deps_.play(client.stream_url(entry.item_id), options) : 0;
+    gen_ = deps_.play ? deps_.play(request.url, options) : 0;
+    if (ch->def.music()) {
+      track_card_ = true;
+      update_track();
+      card_timer_ = Glib::signal_timeout().connect(
+          [this] {
+            update_track();
+            return true;
+          },
+          1000);
+    }
   }
   schedule_boundary(entry_end_);
   apply();
@@ -496,6 +532,7 @@ void VirtualController::show_card(const std::string& headline, const std::string
   }
   showing_ = Showing::Card;
   item_id_.clear();
+  track_card_ = false;
   card_headline_ = headline;
   card_detail_ = detail;
   countdown_ = countdown;
@@ -511,6 +548,54 @@ void VirtualController::show_card(const std::string& headline, const std::string
         },
         1000);
   }
+}
+
+void VirtualController::show_break() {
+  const auto* ch = tuned_channel();
+  if (ch && ch->def.music()) {
+    // Station ID: the channel's name, then what plays next.
+    show_card(ch->def.name, "", true);
+  } else {
+    show_card(kComingUp, "", true);
+  }
+}
+
+void VirtualController::show_sign_in(const VirtualChannelDef& def) {
+  show_card("Sign in to " + service_name(def), sign_in_hint(def), false);
+}
+
+void VirtualController::update_track() {
+  if (!track_card_ || showing_ != Showing::Item || !deps_.show_overlay) {
+    return;
+  }
+  deps_.show_overlay(track_text());
+}
+
+std::string VirtualController::track_text() const {
+  TrackCard card;
+  const auto it = channels_.find(tuned_vid_);
+  if (it == channels_.end()) {
+    return {};
+  }
+  const auto& sched = it->second.schedule;
+  const int i = entry_at(sched, entry_start_);
+  if (i >= 0) {
+    const auto& entry = sched[static_cast<std::size_t>(i)];
+    card.title = entry.title;
+    card.subtitle = entry.episode_title;
+    card.duration = entry.end - entry.start;
+    for (std::size_t j = static_cast<std::size_t>(i) + 1;
+         j < sched.size() && card.up_next.size() < 3; ++j) {
+      if (!sched[j].filler) {
+        card.up_next.push_back({sched[j].title, sched[j].episode_title});
+      }
+    }
+  }
+  card.elapsed = deps_.clock() - entry_start_;
+  if (tuned_) {
+    card.channel_name = tuned_->name;
+  }
+  return render_track_card(card);
 }
 
 void VirtualController::update_card() {
@@ -553,7 +638,7 @@ void VirtualController::on_media_event(const MediaEvent& event) {
       if (deps_.clock() < entry_end_ - 1) {
         TV_LOG_DEBUG(log::kVirtual, "Item ended {} s early; showing the break card",
                      entry_end_ - deps_.clock());
-        show_card(kComingUp, "", true);
+        show_break();
       }
       break;
     case MediaEvent::Kind::Failed: {
@@ -586,23 +671,26 @@ void VirtualController::check_drift(double tolerance) {
 }
 
 void VirtualController::diagnose_failure(const std::string& item_id) {
-  if (!deps_.check_item || item_id.empty()) {
+  const auto* ch = tuned_channel();
+  if (!ch || item_id.empty()) {
     return;
   }
-  bg::run("virtual-check", [life = life_, check = deps_.check_item, auth = auth_, item_id,
-                            gen = gen_, this] {
-    const auto status = check(item_id, auth);
-    bg::post(life, [this, status, gen] {
+  auto source = provider(ch->def.provider);
+  if (!source) {
+    return;
+  }
+  bg::run("virtual-check", [life = life_, source, item_id, def = ch->def, gen = gen_, this] {
+    const auto status = source->check_item(item_id);
+    bg::post(life, [this, status, gen, def] {
       if (gen != gen_ || showing_ != Showing::Card) {
         return;
       }
       switch (status) {
         case ItemStatus::Unauthorized:
-          show_card("Sign in to Jellyfin", "Settings \xe2\x86\x92 Jellyfin Server\xe2\x80\xa6",
-                    false);
+          show_sign_in(def);
           break;
         case ItemStatus::Unreachable:
-          show_card("Off the air", "Can't reach the Jellyfin server.", false);
+          show_card("Off the air", "Can't reach the " + service_name(def) + " server.", false);
           break;
         case ItemStatus::Missing:
           show_card("Please stand by", "This program is no longer in the library.", false);

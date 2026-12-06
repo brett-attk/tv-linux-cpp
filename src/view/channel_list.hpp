@@ -46,7 +46,8 @@ class ChannelListPane : public Gtk::Box {
   struct RowMeta {
     std::string channel_id;
     bool favorite = false;
-    bool virtual_channel = false;
+    bool virtual_channel = false;  // video or music
+    bool music = false;
     Gtk::Button* play_btn = nullptr;
     Gtk::Image* play_image = nullptr;
     Gtk::Label* guide_label = nullptr;

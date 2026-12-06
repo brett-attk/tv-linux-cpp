@@ -92,17 +92,18 @@ class SectionHeader : public Gtk::Label {
 constexpr double kScanSignalOpacity = 0.8;
 
 /**
- * The "virtual channel" mark: a small TV set with rabbit-ear antennas, drawn
- * in the text colour so it follows light and dark themes.
+ * The mark of a scheduled channel, drawn in the text colour so it follows
+ * light and dark themes: a small TV set with rabbit-ear antennas (video,
+ * Jellyfin) or headphones (music, Navidrome).
  */
 class VirtualIcon : public Gtk::DrawingArea {
  public:
-  VirtualIcon() {
+  explicit VirtualIcon(bool music) : music_(music) {
     set_size_request(kMarkColumn, kMarkColumn);
     // Same spacing as SignalDot: equal gaps left and right of the column.
     set_margin_end(kRowMarginStart - kRowSpacing);
     set_valign(Gtk::ALIGN_CENTER);
-    set_tooltip_text("Virtual channel (Jellyfin)");
+    set_tooltip_text(music ? "Music channel (Navidrome)" : "Virtual channel (Jellyfin)");
   }
 
  protected:
@@ -112,9 +113,16 @@ class VirtualIcon : public Gtk::DrawingArea {
     cr->set_source_rgba(fg.get_red(), fg.get_green(), fg.get_blue(), fg.get_alpha() * 0.8);
     const double w = get_allocated_width();
     const double h = get_allocated_height();
-    draw_tv_glyph(cr, (w - 15.0) / 2.0, (h - 15.0) / 2.0);
+    if (music_) {
+      draw_headphones_glyph(cr, (w - 15.0) / 2.0, (h - 15.0) / 2.0);
+    } else {
+      draw_tv_glyph(cr, (w - 15.0) / 2.0, (h - 15.0) / 2.0);
+    }
     return true;
   }
+
+ private:
+  bool music_;
 };
 
 /**
@@ -217,16 +225,21 @@ ChannelListPane::ChannelListPane(PlayHandler on_play, StopHandler on_stop,
   scrolled->set_shadow_type(Gtk::SHADOW_IN);
 
   list_box_.set_selection_mode(Gtk::SELECTION_SINGLE);
-  // A title row at the start of each group (virtual channels are always
-  // listed first), and a faint 1px line between the other rows.
+  // A title row at the start of each group (the store lists virtual, then
+  // music, then the other channels), and a faint 1px line between the
+  // other rows.
   list_box_.set_header_func([this](Gtk::ListBoxRow* row, Gtk::ListBoxRow* before) {
-    auto is_virtual_row = [this](Gtk::ListBoxRow* r) {
+    auto group_of = [this](Gtk::ListBoxRow* r) {
       const auto it = rows_.find(r);
-      return it != rows_.end() && it->second.virtual_channel;
+      if (it == rows_.end() || !it->second.virtual_channel) {
+        return 2;
+      }
+      return it->second.music ? 1 : 0;
     };
-    const bool starts_group = !before || is_virtual_row(before) != is_virtual_row(row);
+    const bool starts_group = !before || group_of(before) != group_of(row);
     if (starts_group) {
-      const std::string title = is_virtual_row(row) ? "Virtual" : "Over the Air";
+      static const char* const kTitles[] = {"Virtual", "Music", "Over the Air"};
+      const std::string title = kTitles[group_of(row)];
       const bool first = before == nullptr;
       if (auto* current = dynamic_cast<SectionHeader*>(row->get_header());
           current && current->title() == title && current->first() == first) {
@@ -330,10 +343,11 @@ Gtk::ListBoxRow* ChannelListPane::make_row(const Channel& channel) {
   box->set_margin_bottom(4);
 
   // Leftmost column, so marks line up: the TV icon for virtual channels,
-  // otherwise the signal dot (its space is always reserved).
+  // headphones for music channels, otherwise the signal dot (its space is
+  // always reserved).
   SignalDot* signal = nullptr;
   if (is_virtual(channel)) {
-    box->pack_start(*Gtk::manage(new VirtualIcon()), Gtk::PACK_SHRINK);
+    box->pack_start(*Gtk::manage(new VirtualIcon(is_music(channel))), Gtk::PACK_SHRINK);
   } else {
     signal = Gtk::manage(new SignalDot());
     box->pack_start(*signal, Gtk::PACK_SHRINK);
@@ -388,8 +402,8 @@ Gtk::ListBoxRow* ChannelListPane::make_row(const Channel& channel) {
   box->pack_end(*slot, Gtk::PACK_SHRINK);
 
   row->add(*box);
-  rows_[row] = RowMeta{channel.id, channel.favorite, is_virtual(channel), play_btn, image,
-                       guide, signal};
+  rows_[row] = RowMeta{channel.id, channel.favorite, is_virtual(channel), is_music(channel),
+                       play_btn, image, guide, signal};
   return row;
 }
 

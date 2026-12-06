@@ -18,6 +18,7 @@ struct GuideRow {
   std::string name;
   bool favorite = false;
   bool virtual_channel = false;
+  bool music = false;  // a music channel (headphones mark)
   std::vector<GuideProgram> programs;  // sorted by start
 };
 

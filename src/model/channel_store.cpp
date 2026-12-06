@@ -148,9 +148,13 @@ void ChannelStore::save() {
 }
 
 std::vector<Channel> ChannelStore::list() const {
-  // Virtual channels as one group at the top, then the rest; favorites first
-  // within each group. Otherwise the order channels were added is kept.
-  auto rank = [](const Channel& c) { return (is_virtual(c) ? 0 : 2) + (c.favorite ? 0 : 1); };
+  // Three groups: virtual video channels at the top, then music channels,
+  // then the rest; favorites first within each group. Otherwise the order
+  // channels were added is kept.
+  auto rank = [](const Channel& c) {
+    const int group = is_music(c) ? 2 : is_virtual(c) ? 0 : 4;
+    return group + (c.favorite ? 0 : 1);
+  };
   std::vector<Channel> ordered = channels_;
   std::stable_sort(ordered.begin(), ordered.end(),
                    [&](const Channel& a, const Channel& b) { return rank(a) < rank(b); });

@@ -3,7 +3,7 @@
 #include "infra/background.hpp"
 #include "infra/play_options.hpp"
 #include "model/channel.hpp"
-#include "model/jellyfin.hpp"
+#include "model/media_provider.hpp"
 #include "model/virtual_channel.hpp"
 
 #include <chrono>
@@ -21,23 +21,25 @@
 namespace tv {
 
 /**
- * Runs the virtual (Jellyfin) channels: keeps their schedules topped up and
- * saved, refreshes each channel's item pool from Jellyfin about once a day,
+ * Runs the virtual channels, video (Jellyfin) and music (Navidrome): keeps
+ * their schedules topped up and saved, refreshes each channel's item pool
+ * from its provider about once a day,
  * shows now/next in the channel list, and is the tuner for whichever virtual
  * channel is playing.
  *
  * Tuning follows the schedule like a broadcast: the item airing now starts
- * at the offset the clock says, breaks show a "Coming up next" card, and the
+ * at the offset the clock says, breaks show a "Coming up next" card (a
+ * station ID on music channels), music shows its cover and a track card, and the
  * next entry starts when the current one's time is up (a file that ends
  * early leaves the card up until then). Playback is checked against the
  * schedule every tick and after loading, and nudged back when it drifts
  * (buffering, suspend, clock changes). Nothing can be paused or skipped.
  *
- * UI thread only; Jellyfin requests and file writes run in the background.
+ * UI thread only; server requests and file writes run in the background.
  */
 class VirtualController {
  public:
-  enum class ItemStatus { Ok, Missing, Unauthorized, Unreachable, Error };
+  using ItemStatus = tv::ItemStatus;
 
   struct Deps {
     /** Channel row: one-line summary and tooltip ("" clears). */
@@ -51,15 +53,11 @@ class VirtualController {
     std::function<int(const std::string& url, const PlayOptions& options)> play;
     /** Player: show a text card (same generation while a card stays up). */
     std::function<int(const std::string& ass_text)> show_card;
+    /** Player: text panel over the playing media (music track card); nullopt hides. */
+    std::function<void(std::optional<std::string> ass_text)> show_overlay;
     std::function<void(double seconds)> seek;
     /** Player: current position; `done` may run on any thread. */
     std::function<void(std::function<void(std::optional<double>)> done)> query_position;
-
-    /** Resolves a channel's items through Jellyfin. Worker thread; may throw. */
-    std::function<std::vector<PoolItem>(const VirtualChannelDef&, const JellyfinAuth&)>
-        fetch_pool;
-    /** Why an item failed to play. Worker thread. */
-    std::function<ItemStatus(const std::string& item_id, const JellyfinAuth&)> check_item;
 
     /** Channel files; empty disables saving (tests). */
     std::filesystem::path dir;
@@ -72,7 +70,7 @@ class VirtualController {
     std::int64_t retry_seconds = 15 * 60;
   };
 
-  /** Production wiring: Jellyfin, Paths::virtual_dir() and the system clock. */
+  /** Production wiring: Paths::virtual_dir() and the system clock. */
   static Deps default_deps();
 
   /**
@@ -86,9 +84,13 @@ class VirtualController {
   VirtualController(const VirtualController&) = delete;
   VirtualController& operator=(const VirtualController&) = delete;
 
-  /** After sign-in or sign-out. Retunes if needed and refreshes stale pools. */
-  void set_auth(JellyfinAuth auth);
-  const JellyfinAuth& auth() const { return auth_; }
+  /**
+   * A server's sign-in changed (replaces the provider of the same kind).
+   * Retunes if needed and refreshes stale pools.
+   */
+  void set_provider(ProviderPtr provider);
+  /** Null until set_provider() for that kind. */
+  ProviderPtr provider(Provider kind) const;
 
   /** Call after every channel list rebuild (virtual rows are picked out). */
   void set_channels(const std::vector<Channel>& channels);
@@ -132,15 +134,22 @@ class VirtualController {
 
   void play_now();
   void show_card(const std::string& headline, const std::string& detail, bool countdown);
+  void show_break();
+  void show_sign_in(const VirtualChannelDef& def);
   void update_card();
   std::string card_text() const;
+  void update_track();
+  std::string track_text() const;
+  bool signed_in(const VirtualChannelDef& def) const;
+  std::string service_name(const VirtualChannelDef& def) const;
+  std::string sign_in_hint(const VirtualChannelDef& def) const;
   void schedule_boundary(std::int64_t at);
   void check_drift(double tolerance);
   void diagnose_failure(const std::string& item_id);
   VirtualChannel* tuned_channel();
 
   Deps deps_;
-  JellyfinAuth auth_;
+  std::map<Provider, ProviderPtr> providers_;
   std::map<std::string, VirtualChannel> channels_;  // by vid
   std::map<std::string, std::string> rows_;         // vid -> channel list id
   std::set<std::string> refreshing_;                // pool fetches in flight
@@ -160,11 +169,12 @@ class VirtualController {
   std::string card_headline_;
   std::string card_detail_;
   bool countdown_ = false;
+  bool track_card_ = false;  // a music item is on with its track card
 
   bg::LifetimePtr life_ = bg::Lifetime::create();
   sigc::connection tick_;
   sigc::connection boundary_;
-  sigc::connection card_timer_;
+  sigc::connection card_timer_;  // countdown and track card, once a second
 };
 
 }  // namespace tv

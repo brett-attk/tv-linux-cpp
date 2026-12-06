@@ -12,15 +12,19 @@ Licensed under the [MIT License](LICENSE).
 ## Features
 
 - Left pane: channel list with friendly names; right-click for Favorite / Edit / Remove
-- Channels are listed in two titled groups, **Virtual** (at the top) and **Over the Air**;
-  favorites sort first within each group and show a heart icon
+- Channels are listed in titled groups, **Virtual** (at the top), **Music** and
+  **Over the Air**; favorites sort first within each group and show a heart icon
 - Settings menu, grouped by source: virtual channels and Jellyfin sign-in;
-  HDHomeRun import and guide/signal refresh; adding a channel by address
+  music channels and Navidrome sign-in; HDHomeRun import and guide/signal
+  refresh; adding a channel by address
 - Right pane: embedded mpv video
 - Channel Prev / Next, volume, mute, fullscreen; an info icon in the playback
   bar shows what's on now and next when you hover over it
 - **Virtual channels** from a [Jellyfin](https://jellyfin.org) library: TV-style
   channels that air shows and movies on a schedule (see [Virtual channels](#virtual-channels))
+- **Music channels** from a [Navidrome](https://www.navidrome.org) library: radio-style
+  channels that play songs on a schedule, with the album cover and station
+  breaks (see [Music channels](#music-channels))
 - **TV Guide** (View → TV Guide, `G`): a grid of what's on now and later on every channel
 - Local-only persistence under XDG paths (see [Where data is stored](#where-data-is-stored))
 
@@ -113,7 +117,8 @@ app creates the config directory and empty files as needed.
 | **Channel list + favorites** | `~/.config/tv-cpp/channels.json` | Updated when you add, edit, remove, import, or favorite a channel |
 | **App settings** (e.g. OSC on/off) | `~/.config/tv-cpp/settings.json` | Preferences that survive restarts |
 | **Jellyfin sign-in** | `~/.config/tv-cpp/jellyfin.json` | Server address, user and access token (owner-only, mode 600). Your password is never stored |
-| **Virtual channels** | `~/.config/tv-cpp/virtual/<id>.json` | Each channel's choices, the items it may air and a year of schedule (a few MB; saved about once a day). No credentials |
+| **Navidrome sign-in** | `~/.config/tv-cpp/navidrome.json` | Server address, user, and a salt and token derived from your password (owner-only, mode 600). Your password is never stored, but the token works like one for this server's music API, so treat the file as private |
+| **Virtual and music channels** | `~/.config/tv-cpp/virtual/<id>.json` | Each channel's choices, the items it may play and its schedule: a year for video, three months for music (a few MB; saved about once a day). No credentials |
 | **TV guide cache** | `~/.cache/tv-cpp/guide.json` | HDHomeRun listings, so the guide shows without a download |
 | **Log** | `~/.local/state/tv-cpp/tv-cpp.log` | Rotating app log (5 × 5 MB); see [Logging](#logging-and-bug-reports) |
 
@@ -154,7 +159,9 @@ before launching.
 | TV Guide | View → TV Guide | `g` (in the guide: arrows, Page Up/Down for days, Enter tunes, Esc closes) |
 | New virtual channel | Settings → New Virtual Channel… | — |
 | Jellyfin sign-in / sign-out | Settings → Jellyfin Server… | — |
-| Replan a virtual channel | Right-click → Rebuild Schedule | — |
+| New music channel | Settings → New Music Channel… | — |
+| Navidrome sign-in / sign-out | Settings → Navidrome Server… | — |
+| Replan a virtual or music channel | Right-click → Rebuild Schedule | — |
 
 ### HDHomeRun import
 
@@ -199,6 +206,40 @@ until it can; a program that is gone from the library shows "Please stand
 by" until the next one. Watching never changes your watched state or resume
 positions in Jellyfin.
 
+### Music channels
+
+A music channel plays songs from your Navidrome server on a schedule, like a
+radio station: tuning in joins the song that is on, partway through. It
+can't be paused or skipped. The row shows headphones and sits in the
+**Music** group. While a song plays, its album cover fills the left of the
+picture and a panel on the right shows the title, artist and album, a
+progress bar, and the next three songs.
+
+1. **Settings → Navidrome Server…**: pick the server found on your network
+   (or type its address, e.g. `192.168.1.40:4533`, or the address you open
+   Navidrome at in a browser) and sign in. Navidrome doesn't announce
+   itself, so the app looks for its default port, 4533, on your local
+   network (your own subnet, at most 254 addresses) and asks anything that
+   answers whether it is a Navidrome server, without sending credentials.
+   A server behind a different port or a reverse proxy has to be typed in.
+2. **Settings → New Music Channel…**: choose playlists, artists, albums or
+   genres, tick the ones you want, then name the channel and choose:
+   - **Sequential**: songs in the order listed (playlist order; albums track
+     by track; an artist's albums oldest first). **Shuffle**: a random mix
+     that stays the same once planned.
+   - **Station break every** 30 minutes of music (5–180), **lasting** 2
+     minutes (0 for none). A break shows the channel's name and the next
+     song over no-signal static.
+3. Check the preview and click **Create**.
+
+Schedules are planned three months ahead and topped up daily; new or removed
+songs are picked up the same way as for virtual channels. Navidrome is
+asked for each song's original file (no transcoding), so tuning in can start
+partway through it. Sign-in uses the Subsonic API's token method: the app
+keeps a random salt and `md5(password + salt)`, never the password. Like the
+media URLs, these go in each request's address, and the log masks every
+address's query values. Signing out deletes them.
+
 ## Project layout
 
 ```
@@ -207,10 +248,11 @@ src/
   app.*                 Gtk::Application
   presenter/            MainPresenter (MVP coordinator); guide, signal and
                         virtual-channel controllers; the break-card layout
-  model/                channels, settings, HDHomeRun and Jellyfin clients,
-                        virtual-channel schedules (no GTK)
+  model/                channels, settings, HDHomeRun, Jellyfin and Navidrome
+                        clients, media providers, virtual-channel schedules
+                        (no GTK)
   view/                 gtkmm widgets and dialogs (channel list, TV guide,
-                        Jellyfin sign-in, virtual-channel wizard)
+                        server sign-in, virtual/music channel wizard)
   infra/                paths, logging, mpv player, theme, icons
 data/                   application icon and desktop entry
 tests/                  unit tests (no display required)
@@ -240,7 +282,10 @@ for thresholds and override env vars. This is **not** part of normal `ctest`.
 | Playback problems | Rerun with `TV_CPP_LOG=debug,libmpv=debug` to capture mpv's own output |
 | Virtual channel shows "Sign in to Jellyfin" | **Settings → Jellyfin Server…**; the saved sign-in was rejected or removed |
 | Virtual channel shows "Off the air" or the wrong program | Rerun with `TV_CPP_LOG=info,virtual=debug,jellyfin=debug`; the log shows what was scheduled, when it was tuned and any drift corrections |
-| Wizard lists are empty or wrong | Same log settings; each Jellyfin listing is logged with its size and time |
+| Wizard lists are empty or wrong | Same log settings plus `ui=debug`; each library listing is logged with its size and time |
+| Navidrome server not found by Scan | It must listen on port 4533 on your local subnet; otherwise type its address. `TV_CPP_LOG=info,navidrome=debug` logs what the scan found |
+| Music channel shows "Sign in to Navidrome" | **Settings → Navidrome Server…**; the saved sign-in was rejected or removed. Accounts that sign in through LDAP can't use the token method |
+| Music plays but no cover shows | Rerun with `TV_CPP_LOG=info,virtual=debug,navidrome=debug,libmpv=debug`; the album may have no cover art in Navidrome |
 
 ```bash
 # View the log
@@ -268,8 +313,8 @@ TV_CPP_LOG=info,libmpv=debug,net=trace ./run.sh
 
 Levels: `trace`, `debug`, `info`, `warn`, `error`, `critical`, `off`.
 Components: `app`, `ui` (including TV Guide timings), `presenter`, `mpv` (our player wrapper), `libmpv`
-(mpv's own messages), `hdhr`, `jellyfin`, `virtual` (virtual channels and
-their schedules), `net` (HTTP; `trace` adds curl's headers),
+(mpv's own messages), `hdhr`, `jellyfin`, `navidrome`, `virtual` (virtual and
+music channels and their schedules), `net` (HTTP; `trace` adds curl's headers),
 `store`, `settings`, `theme`, `perf`, `gtk` (GLib/GTK warnings).
 
 Log lines are also printed to stderr when it is a terminal, or whenever

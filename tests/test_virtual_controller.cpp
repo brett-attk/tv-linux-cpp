@@ -42,6 +42,29 @@ tv::JellyfinAuth auth() {
   return a;
 }
 
+tv::NavidromeAuth music_auth() {
+  tv::NavidromeAuth a;
+  a.server_url = "http://nd:4533";
+  a.user = "u";
+  a.salt = "s4lt";
+  a.token = "mtok";
+  return a;
+}
+
+struct Harness;
+
+/** Real stream URLs, with the library calls answered by the harness. */
+template <typename Base, typename Auth>
+class FakeProvider : public Base {
+ public:
+  FakeProvider(Harness& h, Auth auth) : Base(std::move(auth)), h_(h) {}
+  std::vector<PoolItem> fetch_pool(const tv::VirtualChannelDef& def) const override;
+  tv::ItemStatus check_item(const std::string& item_id) const override;
+
+ private:
+  Harness& h_;
+};
+
 /** A fake player and screen recording what the controller asks for. */
 struct Harness {
   test::TempDir dir{"tv-cpp-test-virtual-ctl"};
@@ -54,6 +77,7 @@ struct Harness {
   };
   std::vector<Play> plays;
   std::vector<std::string> cards;
+  std::vector<std::optional<std::string>> overlays;
   std::vector<double> seeks;
   std::optional<double> position;
   std::map<std::string, std::string> lines;
@@ -80,14 +104,7 @@ struct Harness {
     d.query_position = [this](std::function<void(std::optional<double>)> done) {
       done(position);
     };
-    d.fetch_pool = [this](const tv::VirtualChannelDef&, const tv::JellyfinAuth&) {
-      ++fetches;
-      if (fetch_unauthorized) {
-        throw tv::JellyfinError("expired", false, true);
-      }
-      return fetched_pool;
-    };
-    d.check_item = [this](const std::string&, const tv::JellyfinAuth&) { return status; };
+    d.show_overlay = [this](std::optional<std::string> text) { overlays.push_back(text); };
     if (with_dir) {
       d.dir = dir.path();
     }
@@ -95,7 +112,28 @@ struct Harness {
     d.tick = 20ms;
     return d;
   }
+
+  tv::ProviderPtr provider(tv::JellyfinAuth a = auth()) {
+    return std::make_shared<FakeProvider<tv::JellyfinProvider, tv::JellyfinAuth>>(*this, a);
+  }
+  tv::ProviderPtr music(tv::NavidromeAuth a = music_auth()) {
+    return std::make_shared<FakeProvider<tv::NavidromeProvider, tv::NavidromeAuth>>(*this, a);
+  }
 };
+
+template <typename Base, typename Auth>
+std::vector<PoolItem> FakeProvider<Base, Auth>::fetch_pool(const tv::VirtualChannelDef&) const {
+  ++h_.fetches;
+  if (h_.fetch_unauthorized) {
+    throw tv::ProviderError("expired", true);
+  }
+  return h_.fetched_pool;
+}
+
+template <typename Base, typename Auth>
+tv::ItemStatus FakeProvider<Base, Auth>::check_item(const std::string&) const {
+  return h_.status;
+}
 
 tv::VirtualChannelDef def(const std::string& vid = "v1") {
   tv::VirtualChannelDef d;
@@ -115,7 +153,7 @@ TEST_CASE("tuning joins the item airing now at the scheduled offset", "[virtual]
   Harness h;
   VirtualController ctl(h.deps());
   REQUIRE(test::pump_until([&] { return ctl.ready(); }));  // files read
-  ctl.set_auth(auth());
+  ctl.set_provider(h.provider());
   ctl.create(def(), {item("a1", 1200), item("a2", 1200)});
   ctl.set_channels({row()});
   REQUIRE(h.lines["row1"].find("Show a1") != std::string::npos);
@@ -135,7 +173,7 @@ TEST_CASE("tuning joins the item airing now at the scheduled offset", "[virtual]
 TEST_CASE("breaks show a coming-up-next card, then the next item starts", "[virtual][controller]") {
   Harness h;
   VirtualController ctl(h.deps(false));
-  ctl.set_auth(auth());
+  ctl.set_provider(h.provider());
   ctl.create(def(), {item("a1", 1200), item("a2", 1200)});
   ctl.set_channels({row()});
 
@@ -160,7 +198,7 @@ TEST_CASE("a file that ends early leaves the break card up until its slot ends",
           "[virtual][controller]") {
   Harness h;
   VirtualController ctl(h.deps(false));
-  ctl.set_auth(auth());
+  ctl.set_provider(h.provider());
   ctl.create(def(), {item("a1", 1200), item("a2", 1200)});
   h.now = kT0 + 10;
   ctl.tune(row());
@@ -178,7 +216,7 @@ TEST_CASE("a file that ends early leaves the break card up until its slot ends",
 TEST_CASE("playback that drifts from the schedule is corrected", "[virtual][controller]") {
   Harness h;
   VirtualController ctl(h.deps(false));
-  ctl.set_auth(auth());
+  ctl.set_provider(h.provider());
   ctl.create(def(), {item("a1", 1200), item("a2", 1200)});
   h.now = kT0 + 300;
   ctl.tune(row());
@@ -214,7 +252,7 @@ TEST_CASE("failures show stand-by cards that explain the cause", "[virtual][cont
   REQUIRE(h.cards.back().find("SIGN IN TO JELLYFIN") != std::string::npos);
 
   // Signing in tunes the item.
-  ctl.set_auth(auth());
+  ctl.set_provider(h.provider());
   REQUIRE(h.plays.size() == 1);
 
   // The item fails to load and turns out to be gone from the library.
@@ -247,7 +285,7 @@ TEST_CASE("channels persist, refresh their pool and can be rebuilt", "[virtual][
   VirtualController ctl(h.deps());
   REQUIRE(test::pump_until([&] { return ctl.find("v1") != nullptr; }));  // loaded in the background
   REQUIRE(ctl.find("v1")->pool.size() == 1);
-  ctl.set_auth(auth());
+  ctl.set_provider(h.provider());
   REQUIRE(test::pump_until([&] { return ctl.find("v1")->pool.size() == 2; }));
   REQUIRE(h.fetches == 1);
   test::pump_for(80ms);
@@ -318,7 +356,7 @@ TEST_CASE("library changes keep the coming week and replan the rest", "[virtual]
 
   h.now = kT0 + tv::kPoolRefreshInterval + 10;
   h.fetched_pool = {item("a2", 1200)};  // a1 removed, a2 added
-  ctl.set_auth(auth());
+  ctl.set_provider(h.provider());
   REQUIRE(test::pump_until([&] { return ctl.find("v1")->pool.front().id == "a2"; }));
   const auto& sched = ctl.find("v1")->schedule;
   bool a2_after_week = false;
@@ -347,7 +385,7 @@ TEST_CASE("channel files load in the background; a tune waits for them", "[virtu
   }
   h.now = kT0 + 300;
   VirtualController ctl(h.deps());
-  ctl.set_auth(auth());
+  ctl.set_provider(h.provider());
   ctl.set_channels({row()});
   ctl.tune(row());  // before the files are read
   REQUIRE(h.plays.empty());
@@ -370,4 +408,83 @@ TEST_CASE("a channel removed while loading stays removed", "[virtual][controller
   REQUIRE_FALSE(ctl.ready());
   REQUIRE(test::pump_until([&] { return ctl.ready(); }));
   REQUIRE(ctl.find("v1") == nullptr);
+}
+
+// ---- music --------------------------------------------------------------------------
+
+namespace {
+
+PoolItem track(const std::string& id, std::int64_t runtime) {
+  PoolItem p;
+  p.id = id;
+  p.title = "Song " + id;
+  p.episode_title = "Artist \xc2\xb7 Album";
+  p.series_id = "album";
+  p.runtime = runtime;
+  p.art_id = "al-" + id;
+  return p;
+}
+
+tv::VirtualChannelDef music_def() {
+  auto d = tv::default_def(tv::Provider::Navidrome);
+  d.vid = "m1";
+  d.name = "Jazz";
+  d.sources = {{tv::SourceKind::Playlist, "pl", "Faves"}};
+  d.break_every_seconds = 600;
+  d.seed = 3;
+  return d;
+}
+
+Channel music_row() { return {"Jazz", tv::music_url("m1"), "row9", false}; }
+
+}  // namespace
+
+TEST_CASE("music plays with its cover and a track card, then a station ID break",
+          "[virtual][controller][music]") {
+  test::LogCapture logs;
+  Harness h;
+  VirtualController ctl(h.deps(false));
+  ctl.set_provider(h.provider());  // Jellyfin alone does not sign music in
+  ctl.create(music_def(), {track("t1", 300), track("t2", 300), track("t3", 300)});
+  ctl.set_channels({row(), music_row()});
+
+  h.now = kT0 + 100;
+  ctl.tune(music_row());
+  REQUIRE(h.plays.empty());
+  REQUIRE(h.cards.back().find("SIGN IN TO NAVIDROME") != std::string::npos);
+  REQUIRE(h.cards.back().find("Navidrome Server") != std::string::npos);
+
+  ctl.set_provider(h.music());
+  REQUIRE(h.plays.size() == 1);
+  const auto& play = h.plays[0];
+  REQUIRE(play.url.find("http://nd:4533/rest/stream.view?") == 0);
+  REQUIRE(play.url.find("id=t1") != std::string::npos);
+  REQUIRE(play.options.cover_url.find("getCoverArt.view") != std::string::npos);
+  REQUIRE(play.options.cover_url.find("id=al-t1") != std::string::npos);
+  REQUIRE(*play.options.start == 100.0);
+  REQUIRE(play.options.live);
+  REQUIRE_FALSE(logs.contains("mtok"));
+
+  // The track card goes up with the song and keeps its clock.
+  REQUIRE_FALSE(h.overlays.empty());
+  REQUIRE(h.overlays.back());
+  REQUIRE(h.overlays.back()->find("Song t1") != std::string::npos);
+  REQUIRE(h.overlays.back()->find("1:40") != std::string::npos);  // 100 s in
+  REQUIRE(h.overlays.back()->find("Song t2") != std::string::npos);  // up next
+  h.now = kT0 + 160;
+  REQUIRE(test::pump_until(
+      [&] { return h.overlays.back() && h.overlays.back()->find("2:40") != std::string::npos; },
+      3s));
+
+  // After 600 s of music (t1, t2): a station ID with the channel's name and
+  // the next song, from 600 s to 720 s.
+  h.now = kT0 + 600 + 30;
+  ctl.untune();
+  ctl.tune(music_row());
+  REQUIRE(h.cards.back().find("JAZZ") != std::string::npos);
+  REQUIRE(h.cards.back().find("Song t3") != std::string::npos);
+  REQUIRE(h.cards.back().find("1:30") != std::string::npos);  // left of a 2-minute break
+  const auto overlays = h.overlays.size();
+  test::pump_for(1200ms);
+  REQUIRE(h.overlays.size() == overlays);  // no track card during the break
 }

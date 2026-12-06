@@ -38,6 +38,15 @@ void set_property_string(mpv_handle* mpv, const char* name, const char* value) {
 constexpr const char* kCardUrl =
     "av://lavfi:color=c=0x707070:s=480x270:r=24,noise=c0s=90:c0f=t+u";  // luma only: B&W
 constexpr const char* kCardOverlayId = "47";
+constexpr const char* kPanelOverlayId = "48";
+/**
+ * A cover is fitted into the left of the window, leaving the right free for
+ * the track panel (render_track_card: x 690-1230 of 1280) whatever the
+ * window's shape, with some room above and below.
+ */
+constexpr const char* kCoverMarginRight = "0.49";
+constexpr const char* kCoverMarginTopBottom = "0.12";
+constexpr const char* kCoverMarginLeft = "0.03";
 constexpr const char* kLiveSection = "tvcpp-live";
 
 // Live TV: every default binding that pauses, seeks, steps, changes speed or
@@ -200,6 +209,8 @@ void MpvPlayer::attach(int64_t wid) {
     // Subtitles start off, even when a file marks a track as default
     // (Jellyfin episodes often do); mpv's `j` key still turns them on.
     set_option_string(mpv, "sid", "no");
+    // Music channels pass their album cover as an external file.
+    set_option_string(mpv, "audio-display", "external-first");
     // Channels are direct streams (HDHomeRun, m3u8): never hand a failed
     // address to yt-dlp, which only re-requests it and delays the error ~10 s.
     set_option_string(mpv, "ytdl", "no");
@@ -358,6 +369,7 @@ int MpvPlayer::play(const std::string& url, const PlayOptions& options) {
     media_url_ = url;
     media_options_ = options;
     card_text_.reset();
+    overlay_text_.reset();
     live_ = options.live;
     ++media_gen_;
     gen = media_gen_;
@@ -373,6 +385,7 @@ int MpvPlayer::show_card(const std::string& ass_text) {
     std::lock_guard<std::mutex> lock(lock_);
     reload = !card_text_.has_value();
     card_text_ = ass_text;
+    overlay_text_.reset();
     if (reload) {
       media_url_ = kCardUrl;
       media_options_ = PlayOptions{};
@@ -386,6 +399,35 @@ int MpvPlayer::show_card(const std::string& ass_text) {
   return gen;
 }
 
+void MpvPlayer::set_overlay(std::optional<std::string> ass_text) {
+  {
+    std::lock_guard<std::mutex> lock(lock_);
+    overlay_text_ = std::move(ass_text);
+  }
+  submit([this] { apply_overlay(); });
+}
+
+void MpvPlayer::apply_overlay() {
+  std::optional<std::string> text;
+  mpv_handle* player = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(lock_);
+    text = overlay_text_;
+    player = player_;
+  }
+  if (!player) {
+    return;
+  }
+  if (text) {
+    const char* args[] = {"osd-overlay", kPanelOverlayId, "ass-events", text->c_str(),
+                          "1280", "720", nullptr};
+    run_command(player, args);
+  } else {
+    const char* args[] = {"osd-overlay", kPanelOverlayId, "none", "", nullptr};
+    run_command(player, args);
+  }
+}
+
 void MpvPlayer::stop() {
   int gen = 0;
   {
@@ -393,6 +435,7 @@ void MpvPlayer::stop() {
     media_url_.reset();
     media_options_ = PlayOptions{};
     card_text_.reset();
+    overlay_text_.reset();
     live_ = false;
     ++media_gen_;
     gen = media_gen_;
@@ -497,6 +540,8 @@ void MpvPlayer::apply_media(int gen) {
     return;
   }
 
+  apply_overlay();  // a new media drops the panel unless set again after it
+
   // The card overlay: drawn while a card is the media, removed otherwise.
   if (card) {
     const char* overlay[] = {"osd-overlay", kCardOverlayId, "ass-events", card->c_str(),
@@ -517,9 +562,16 @@ void MpvPlayer::apply_media(int gen) {
     set_property_string(player, "start",
                         options.start ? format_seconds(*options.start).c_str() : "none");
     set_string_list(player, "http-header-fields", options.headers);
-    TV_LOG_DEBUG(log::kMpv, "loadfile {} (gen {}{}{})", *url, gen,
+    const bool cover = !options.cover_url.empty();
+    set_string_list(player, "cover-art-files",
+                    cover ? std::vector<std::string>{options.cover_url} : std::vector<std::string>{});
+    set_property_string(player, "video-margin-ratio-left", cover ? kCoverMarginLeft : "0");
+    set_property_string(player, "video-margin-ratio-right", cover ? kCoverMarginRight : "0");
+    set_property_string(player, "video-margin-ratio-top", cover ? kCoverMarginTopBottom : "0");
+    set_property_string(player, "video-margin-ratio-bottom", cover ? kCoverMarginTopBottom : "0");
+    TV_LOG_DEBUG(log::kMpv, "loadfile {} (gen {}{}{}{})", *url, gen,
                  options.start ? ", start " + format_seconds(*options.start) : "",
-                 options.live ? ", live" : "");
+                 options.live ? ", live" : "", cover ? ", cover art" : "");
     const char* args[] = {"loadfile", url->c_str(), "replace", nullptr};
     if (const int rc = mpv_command_async(player, 0, args); rc < 0) {
       TV_LOG_WARN(log::kMpv, "mpv async loadfile failed ({}); trying sync",
@@ -529,6 +581,7 @@ void MpvPlayer::apply_media(int gen) {
   } else {
     TV_LOG_DEBUG(log::kMpv, "stop (gen {})", gen);
     set_string_list(player, "http-header-fields", {});
+    set_string_list(player, "cover-art-files", {});
     const char* args[] = {"stop", nullptr};
     if (const int rc = mpv_command_async(player, 0, args); rc < 0) {
       TV_LOG_WARN(log::kMpv, "mpv async stop failed ({}); trying sync",

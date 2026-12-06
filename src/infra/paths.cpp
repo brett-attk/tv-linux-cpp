@@ -38,6 +38,10 @@ fs::path Paths::jellyfin_file() {
   return config_dir() / "jellyfin.json";
 }
 
+fs::path Paths::navidrome_file() {
+  return config_dir() / "navidrome.json";
+}
+
 fs::path Paths::virtual_dir() {
   return config_dir() / "virtual";
 }

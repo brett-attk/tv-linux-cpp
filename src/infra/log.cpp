@@ -356,7 +356,7 @@ std::string redact_bare_userinfo(std::string_view text) {
 
 constexpr std::string_view kSecretKeys[] = {
     "deviceauth", "password", "passwd", "pwd", "pw", "access_token",
-    "accesstoken", "refresh_token", "api_key", "apikey", "token", "secret", "auth"};
+    "accesstoken", "refresh_token", "api_key", "apikey", "token", "secret", "auth", "salt"};
 
 /**
  * Values of credential-like keys in any form: key=value, key: value,
