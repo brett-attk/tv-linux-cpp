@@ -42,8 +42,10 @@ AppSettings AppSettings::load(const fs::path& path_arg) {
     }
     AppSettings settings;
     settings.osc_enabled = data.value("osc_enabled", true);
-    TV_LOG_DEBUG(log::kSettings, "Loaded settings from {} (osc_enabled={})",
-                 path.string(), settings.osc_enabled);
+    settings.guide_enabled = data.value("guide_enabled", true);
+    TV_LOG_DEBUG(log::kSettings,
+                 "Loaded settings from {} (osc_enabled={}, guide_enabled={})",
+                 path.string(), settings.osc_enabled, settings.guide_enabled);
     return settings;
   } catch (const std::exception& exc) {
     TV_LOG_ERROR(log::kSettings, "Failed to load settings from {}: {}",
@@ -56,7 +58,7 @@ void AppSettings::save(const fs::path& path_arg) const {
   const fs::path path = path_arg.empty() ? Paths::settings_file() : path_arg;
   try {
     fs::create_directories(path.parent_path());
-    json payload{{"osc_enabled", osc_enabled}};
+    json payload{{"osc_enabled", osc_enabled}, {"guide_enabled", guide_enabled}};
     const fs::path tmp = path.string() + ".tmp";
     {
       std::ofstream out(tmp);

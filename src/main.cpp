@@ -1,10 +1,12 @@
 #include "app.hpp"
 #include "infra/app_icon.hpp"
+#include "infra/background.hpp"
 #include "infra/glib_log_bridge.hpp"
 #include "infra/log.hpp"
 #include "infra/paths.hpp"
 #include "infra/perf.hpp"
 
+#include <chrono>
 #include <clocale>
 #include <cstdlib>
 #include <iostream>
@@ -19,6 +21,7 @@
 namespace {
 
 namespace log = tv::log;
+namespace bg = tv::bg;
 
 /** Builds the logging config from TV_CPP_LOG and the command line (CLI wins). */
 log::Config logging_config(int& argc, char** argv,
@@ -80,6 +83,7 @@ int main(int argc, char** argv) {
   setlocale(LC_NUMERIC, "C");
 
   tv::perf::mark_start();
+  g_set_application_name(tv::kAppDisplayName);
 
   log::set_thread_name("tv-cpp");
   std::optional<std::string> config_problem;
@@ -100,6 +104,17 @@ int main(int argc, char** argv) {
     TV_LOG_CRITICAL(log::kApp, "tv-cpp exited with an unhandled error: {}",
                     log::describe(exc));
     std::cerr << "Fatal: " << exc.what() << '\n';
+  }
+  // Give background tasks (network, cache writes) a moment to finish so none
+  // is still logging or inside libcurl while the process tears down.
+  if (!bg::wait_for_idle(std::chrono::seconds(2))) {
+    TV_LOG_WARN(log::kApp, "{} background task(s) still running at exit",
+                bg::in_flight());
+    bg::note_unclean_shutdown("background tasks still running");
+  }
+  if (bg::unclean_shutdown()) {
+    log::flush();
+    std::_Exit(status);  // skip static destructors; threads may still run
   }
   log::shutdown();
   return status;

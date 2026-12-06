@@ -10,6 +10,13 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
+# Coverage builds (scripts/coverage.sh): instrument everything with gcov.
+option(TV_CPP_COVERAGE "Build with gcov instrumentation" OFF)
+if(TV_CPP_COVERAGE)
+  add_compile_options(--coverage -O0 -g)
+  add_link_options(--coverage)
+endif()
+
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(GTKMM REQUIRED IMPORTED_TARGET gtkmm-3.0)
 pkg_check_modules(MPV REQUIRED IMPORTED_TARGET mpv)
@@ -46,17 +53,32 @@ add_library(tv_core STATIC
   src/model/channel_store.cpp
   src/model/settings.cpp
   src/model/hdhomerun.cpp
+  src/model/hdhr_discover.cpp
+  src/model/hdhr_guide.cpp
+  src/model/hdhr_signal.cpp
 )
 target_include_directories(tv_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(tv_core PUBLIC nlohmann_json::nlohmann_json PkgConfig::CURL
                                      spdlog::spdlog)
 target_compile_definitions(tv_core PUBLIC TV_CPP_VERSION="${PROJECT_VERSION}")
 
+# Background work, UI-thread watchdog and the guide/signal controllers. Needs
+# only glibmm (no GTK), so tests can drive them with a plain GLib main loop.
+pkg_check_modules(GLIBMM REQUIRED IMPORTED_TARGET glibmm-2.4)
+add_library(tv_async STATIC
+  src/infra/background.cpp
+  src/infra/ui_watchdog.cpp
+  src/presenter/guide_controller.cpp
+  src/presenter/signal_controller.cpp
+)
+target_include_directories(tv_async PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(tv_async PUBLIC tv_core PkgConfig::GLIBMM)
+
 add_library(tv_player STATIC
   src/infra/mpv_player.cpp
 )
 target_include_directories(tv_player PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_link_libraries(tv_player PUBLIC tv_core PkgConfig::MPV)
+target_link_libraries(tv_player PUBLIC tv_async PkgConfig::MPV)
 
 add_executable(tv-cpp
   src/main.cpp
@@ -73,7 +95,7 @@ add_executable(tv-cpp
   src/infra/glib_log_bridge.cpp
 )
 target_include_directories(tv-cpp PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_link_libraries(tv-cpp PRIVATE tv_core tv_player PkgConfig::GTKMM)
+target_link_libraries(tv-cpp PRIVATE tv_core tv_async tv_player PkgConfig::GTKMM)
 # X11 wid embedding
 find_package(X11 REQUIRED)
 target_link_libraries(tv-cpp PRIVATE X11::X11)

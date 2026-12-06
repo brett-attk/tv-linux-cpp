@@ -68,6 +68,15 @@ void PlaybackBar::set_now_playing(const std::optional<std::string>& name) {
   } else {
     now_playing_.set_text("Now Playing: " + *name);
   }
+  now_playing_.set_tooltip_text(now_playing_.get_text());
+}
+
+void PlaybackBar::set_now_show(const std::string& details) {
+  const Glib::ustring tip =
+      details.empty() ? now_playing_.get_text() : now_playing_.get_text() + "\n" + details;
+  if (now_playing_.get_tooltip_text() != tip) {
+    now_playing_.set_tooltip_text(tip);
+  }
 }
 
 void PlaybackBar::set_volume(int volume, bool muted) {

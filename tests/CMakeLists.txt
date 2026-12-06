@@ -6,9 +6,13 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(Catch2)
 
-add_executable(tv_core_tests test_core.cpp test_log.cpp)
-target_link_libraries(tv_core_tests PRIVATE tv_core Catch2::Catch2WithMain)
+add_executable(tv_core_tests
+  test_core.cpp test_log.cpp test_discover.cpp test_guide.cpp test_signal.cpp
+  test_async.cpp test_controllers.cpp test_http.cpp test_player.cpp)
+target_link_libraries(tv_core_tests PRIVATE tv_core tv_async tv_player Catch2::Catch2WithMain)
 target_include_directories(tv_core_tests PRIVATE ${CMAKE_SOURCE_DIR}/src)
+find_package(X11 REQUIRED)
+target_link_libraries(tv_core_tests PRIVATE X11::X11)
 
 include(CTest)
 include(Catch)

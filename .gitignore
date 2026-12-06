@@ -39,3 +39,6 @@ Thumbs.db
 *.pem
 *.key
 credentials.json
+
+# Coverage build (scripts/coverage.sh)
+/build-coverage/

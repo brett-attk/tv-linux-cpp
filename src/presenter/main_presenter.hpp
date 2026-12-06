@@ -1,10 +1,14 @@
 #pragma once
 
 #include "infra/mpv_player.hpp"
+#include "infra/ui_watchdog.hpp"
 #include "model/channel.hpp"
 #include "model/channel_store.hpp"
 #include "model/settings.hpp"
+#include "presenter/guide_controller.hpp"
+#include "presenter/signal_controller.hpp"
 
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -25,6 +29,8 @@ class MainPresenter {
   void change_channel(int delta);
   void add_channel();
   void import_channels();
+  /** Settings → Refresh Guide and Signal Data. */
+  void refresh_channel_data();
   void edit_channel();
   void toggle_favorite();
   void remove_channel();
@@ -49,6 +55,8 @@ class MainPresenter {
   bool restore_window_size(std::pair<int, int> size);
   void schedule_size_restore(std::pair<int, int> size, bool delayed);
 
+  // Logs any stall of the UI thread (see infra/ui_watchdog.hpp).
+  UiWatchdog watchdog_;
   MainWindow& window_;
   AppSettings settings_;
   ChannelStore store_;
@@ -56,6 +64,9 @@ class MainPresenter {
   std::optional<Channel> current_;
   bool ui_fullscreen_ = false;
   bool player_ready_ = false;
+  // Last member: destroyed first, while the views it updates still exist.
+  std::unique_ptr<GuideController> guide_;
+  std::unique_ptr<SignalController> signal_;
 };
 
 }  // namespace tv

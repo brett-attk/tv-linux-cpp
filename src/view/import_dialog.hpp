@@ -1,13 +1,14 @@
 #pragma once
 
+#include "infra/background.hpp"
 #include "model/hdhomerun.hpp"
+#include "model/hdhr_discover.hpp"
 
 #include <atomic>
 #include <memory>
 #include <optional>
 #include <set>
 #include <string>
-#include <thread>
 #include <vector>
 
 #include <gtkmm.h>
@@ -31,15 +32,24 @@ class HdhrImportDialog : public Gtk::Dialog {
   void populate_list();
   void set_all_checks(bool active);
   void update_ok_sensitivity();
-  void join_fetch_thread();
+  void start_discovery();
+  void on_discovery_done(std::vector<HdhrDevice> devices,
+                         const std::string& error);
+  void on_device_changed();
+  /** Sets the one-line status; `details` (or the text) becomes its tooltip. */
+  void set_status(const std::string& text, const std::string& details = "");
 
   std::set<std::string> existing_urls_;
   std::vector<HdhrChannel> channels_;
   std::vector<Gtk::CheckButton*> checks_;
   bool fetching_ = false;
-  std::shared_ptr<std::atomic<bool>> alive_ =
-      std::make_shared<std::atomic<bool>>(true);
-  std::thread fetch_thread_;
+  bg::LifetimePtr life_ = bg::Lifetime::create();
+  std::vector<HdhrDevice> devices_;
+  bool discovering_ = false;
+  bool filling_combo_ = false;
+
+  Gtk::ComboBoxText device_combo_;
+  Gtk::Button scan_btn_{"Scan"};
 
   Gtk::Entry url_entry_;
   Gtk::Button fetch_btn_{"Fetch"};

@@ -122,7 +122,10 @@ fs::path file_path();
  * userinfo (user:pass@), every query value, the fragment and the user/password
  * path segments of Xtream-style IPTV URLs (/live/USER/PASS/...); it also masks
  * the value of Authorization, Proxy-Authorization, Cookie and Set-Cookie
- * headers. Replaced text becomes "***".
+ * headers, query strings without a scheme ("/path?key=value"), "user:pass@host"
+ * without a scheme, and values of credential-like keys (DeviceAuth, password,
+ * token, secret, api_key, ...) written as key=value, key: value or JSON.
+ * Replaced text becomes "***".
  */
 std::string redact(std::string_view text);
 

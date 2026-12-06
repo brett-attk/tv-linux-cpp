@@ -323,3 +323,38 @@ TEST_CASE("messages logged before init are redacted", "[log][redact]") {
   REQUIRE_FALSE(contains(cap.text(), "early-secret"));
   REQUIRE(contains(cap.text(), "early http://***@h/"));
 }
+
+TEST_CASE("redact masks scheme-less credentials", "[log][redact]") {
+  using tvlog::redact;
+  // curl's request line at TRACE level
+  REQUIRE(redact("> GET /api/guide.php?DeviceAuth=AbC123xyz HTTP/1.1") ==
+          "> GET /api/guide.php?DeviceAuth=*** HTTP/1.1");
+  REQUIRE(redact("GET /x?a=1&tuning HTTP/1.1") == "GET /x?a=***&tuning HTTP/1.1");
+  // user input without http://
+  REQUIRE(redact("Fetching HDHomeRun lineup for admin:hunter2@192.168.1.27") ==
+          "Fetching HDHomeRun lineup for ***@192.168.1.27");
+  REQUIRE(redact("Import: fetching lineup from 'bob:pw@hdhr.local/x'") ==
+          "Import: fetching lineup from '***@hdhr.local/x'");
+  // credential-like keys in free text and JSON fragments
+  REQUIRE(redact(R"(parse error near {"DeviceAuth": "Zm9vYmFy", "DeviceID": "1"})") ==
+          R"(parse error near {"DeviceAuth": "***", "DeviceID": "1"})");
+  REQUIRE(redact("login failed: password=hunter2 token: abc.def") ==
+          "login failed: password=*** token: ***");
+  REQUIRE(redact("api_key='k-123'; secret = s3") == "api_key='***'; secret = ***");
+}
+
+TEST_CASE("redact leaves ordinary messages alone", "[log][redact]") {
+  using tvlog::redact;
+  for (const std::string text : {
+           "Signal 85% · Quality 79% (last scan)",
+           "Mail me at bob@example.com",
+           "Is it working? yes",
+           "tokens: 5, authority: local",
+           "Authorization header missing",
+           "set volume=80 (gen 3)",
+           "Failed to load settings from /home/u/.config/tv-cpp/settings.json: oops",
+           "mpv event: end-file (eof)",
+       }) {
+    REQUIRE(redact(text) == text);
+  }
+}

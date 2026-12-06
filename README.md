@@ -1,4 +1,4 @@
-# TV (C++)
+# Bun-Bun TV App
 
 GTK 3 + libmpv television front-end for Linux. Plays HDHomeRun-style HTTP
 MPEG-TS streams (for example `http://192.168.1.27:5004/auto/v2.1`).
@@ -91,7 +91,7 @@ Install also refreshes the icon/desktop caches. If the launcher still shows an
 old (white-backed) icon, log out and back in — shells often keep icons cached
 in memory.
 
-Then you can open **TV** from your desktop menu, or run:
+Then you can open **Bun-Bun TV App** from your desktop menu, or run:
 
 ```bash
 GDK_BACKEND=x11 tv-cpp

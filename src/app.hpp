@@ -1,5 +1,10 @@
 #pragma once
 
+namespace tv {
+/** Name shown to users (window title, About, launcher). The internal id stays "tv-cpp". */
+inline constexpr const char* kAppDisplayName = "Bun-Bun TV App";
+}  // namespace tv
+
 #include <memory>
 
 #include <gtkmm.h>

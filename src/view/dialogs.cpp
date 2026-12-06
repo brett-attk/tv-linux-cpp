@@ -1,5 +1,6 @@
 #include "view/dialogs.hpp"
 
+#include "app.hpp"
 #include "infra/app_icon.hpp"
 
 #include <cctype>
@@ -118,7 +119,7 @@ void show_about(Gtk::Window& parent) {
   Gtk::AboutDialog dialog;
   dialog.set_transient_for(parent);
   dialog.set_modal(true);
-  dialog.set_program_name("TV");
+  dialog.set_program_name(kAppDisplayName);
 #ifndef TV_CPP_VERSION
 #define TV_CPP_VERSION "0.0.0-dev"
 #endif

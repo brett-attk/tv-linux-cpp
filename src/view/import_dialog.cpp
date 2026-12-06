@@ -1,5 +1,6 @@
 #include "view/import_dialog.hpp"
 
+#include "infra/background.hpp"
 #include "infra/log.hpp"
 
 #include <algorithm>
@@ -29,8 +30,35 @@ HdhrImportDialog::HdhrImportDialog(
   content->set_margin_start(12);
   content->set_margin_end(12);
 
+  // Label column shared by the two rows so the fields line up.
+  auto label_width = Gtk::SizeGroup::create(Gtk::SIZE_GROUP_HORIZONTAL);
+
+  auto* device_row = Gtk::manage(new Gtk::Box(Gtk::ORIENTATION_HORIZONTAL, 6));
+  auto* device_label = Gtk::manage(new Gtk::Label("Devices:", Gtk::ALIGN_START));
+  label_width->add_widget(*device_label);
+  device_combo_.set_hexpand(true);
+  // Never let a long entry widen the dialog.
+  for (auto* cell : device_combo_.get_cells()) {
+    if (auto* text = dynamic_cast<Gtk::CellRendererText*>(cell)) {
+      text->property_ellipsize() = Pango::ELLIPSIZE_END;
+    }
+  }
+  device_combo_.append("Click Scan to search");
+  device_combo_.set_active(0);
+  device_combo_.set_sensitive(false);
+  device_combo_.signal_changed().connect(
+      sigc::mem_fun(*this, &HdhrImportDialog::on_device_changed));
+  scan_btn_.set_tooltip_text("Search the local network for HDHomeRun devices");
+  scan_btn_.signal_clicked().connect(
+      sigc::mem_fun(*this, &HdhrImportDialog::start_discovery));
+  device_row->pack_start(*device_label, Gtk::PACK_SHRINK);
+  device_row->pack_start(device_combo_, Gtk::PACK_EXPAND_WIDGET);
+  device_row->pack_start(scan_btn_, Gtk::PACK_SHRINK);
+  content->pack_start(*device_row, Gtk::PACK_SHRINK);
+
   auto* url_row = Gtk::manage(new Gtk::Box(Gtk::ORIENTATION_HORIZONTAL, 6));
   auto* url_label = Gtk::manage(new Gtk::Label("Device URL:", Gtk::ALIGN_START));
+  label_width->add_widget(*url_label);
   url_entry_.set_placeholder_text("http://192.168.1.27 or hdhomerun.local");
   url_entry_.set_hexpand(true);
   url_entry_.set_activates_default(false);
@@ -43,8 +71,12 @@ HdhrImportDialog::HdhrImportDialog(
   url_row->pack_start(fetch_btn_, Gtk::PACK_SHRINK);
   content->pack_start(*url_row, Gtk::PACK_SHRINK);
 
-  status_label_.set_line_wrap(true);
-  status_label_.set_text("Enter the HDHomeRun address and click Fetch.");
+  // One line, always: long messages are cut off with "…" (full text in the
+  // tooltip) so the dialog never changes size as the status changes.
+  status_label_.set_line_wrap(false);
+  status_label_.set_ellipsize(Pango::ELLIPSIZE_END);
+  status_label_.set_single_line_mode(true);
+  set_status("Click Scan or enter the device address, then Fetch.");
   content->pack_start(status_label_, Gtk::PACK_SHRINK);
 
   auto* select_row = Gtk::manage(new Gtk::Box(Gtk::ORIENTATION_HORIZONTAL, 6));
@@ -71,85 +103,147 @@ HdhrImportDialog::HdhrImportDialog(
 }
 
 HdhrImportDialog::~HdhrImportDialog() {
-  if (alive_) {
-    alive_->store(false);
-  }
-  join_fetch_thread();
+  // Never wait for network work here (that would freeze the UI, and video,
+  // for up to the request timeout): workers finish on their own and their
+  // results are dropped once life_ has ended.
+  life_->end();
 }
 
-void HdhrImportDialog::join_fetch_thread() {
-  if (fetch_thread_.joinable()) {
-    fetch_thread_.join();
+void HdhrImportDialog::start_discovery() {
+  if (discovering_ || !life_->alive()) {
+    return;
+  }
+  discovering_ = true;
+  scan_btn_.set_sensitive(false);
+  filling_combo_ = true;
+  devices_.clear();
+  device_combo_.remove_all();
+  device_combo_.append("Searching…");
+  device_combo_.set_tooltip_text("");
+  device_combo_.set_active(0);
+  device_combo_.set_sensitive(false);
+  filling_combo_ = false;
+  if (!fetching_) {
+    set_status("Searching for HDHomeRun devices…");
+  }
+
+  bg::run("hdhr-discover", [life = life_, this] {
+    std::vector<HdhrDevice> devices;
+    std::string error;
+    try {
+      devices = discover_devices();
+      enrich_devices(devices);
+    } catch (const std::exception& exc) {
+      TV_LOG_WARN(log::kHdhr, "HDHomeRun discovery failed: {}",
+                  log::describe(exc));
+      error = exc.what();
+    }
+    bg::post(life, [this, devices = std::move(devices), error]() mutable {
+      on_discovery_done(std::move(devices), error);
+    });
+  });
+}
+
+void HdhrImportDialog::on_discovery_done(std::vector<HdhrDevice> devices,
+                                         const std::string& error) {
+  discovering_ = false;
+  scan_btn_.set_sensitive(true);
+  devices_ = std::move(devices);
+
+  filling_combo_ = true;
+  device_combo_.remove_all();
+  for (const auto& device : devices_) {
+    device_combo_.append(device.short_label());
+  }
+  if (devices_.empty()) {
+    device_combo_.append("No devices found");
+  }
+  device_combo_.set_active(0);
+  device_combo_.set_sensitive(!devices_.empty());
+  device_combo_.set_tooltip_text(devices_.empty() ? "" : devices_.front().label());
+  filling_combo_ = false;
+
+  // Pre-fill the first device unless the user already typed an address.
+  if (!devices_.empty() && url_entry_.get_text().empty()) {
+    url_entry_.set_text(devices_.front().base_url);
+  }
+  if (fetching_) {
+    return;  // keep the fetch status visible
+  }
+  // Kept to one short line so the dialog does not change height.
+  if (!devices_.empty()) {
+    set_status("Found " + std::to_string(devices_.size()) +
+                           " device(s). Click Fetch.");
+  } else if (!error.empty()) {
+    set_status("Network search failed. Enter the address.");
+  } else {
+    set_status("No devices found. Enter the address.");
   }
 }
 
-void HdhrImportDialog::on_destroyed() {
-  if (alive_) {
-    alive_->store(false);
+void HdhrImportDialog::on_device_changed() {
+  if (filling_combo_) {
+    return;
   }
+  const int index = device_combo_.get_active_row_number();
+  if (index < 0 || static_cast<size_t>(index) >= devices_.size()) {
+    return;
+  }
+  const auto& device = devices_[static_cast<size_t>(index)];
+  device_combo_.set_tooltip_text(device.label());
+  url_entry_.set_text(device.base_url);
 }
+
+void HdhrImportDialog::on_destroyed() { life_->end(); }
 
 void HdhrImportDialog::on_fetch_clicked() {
-  if (fetching_ || !alive_ || !alive_->load()) {
+  if (fetching_ || !life_->alive()) {
     return;
   }
   const std::string url = url_entry_.get_text();
   if (url.empty()) {
-    status_label_.set_text("Enter an HDHomeRun device URL or IP address.");
+    set_status("Enter an HDHomeRun device URL or IP address.");
     return;
   }
-
-  join_fetch_thread();
 
   fetching_ = true;
   fetch_btn_.set_sensitive(false);
   url_entry_.set_sensitive(false);
-  status_label_.set_text("Fetching lineup…");
+  set_status("Fetching lineup…");
   clear_list();
 
-  auto alive = alive_;
   TV_LOG_DEBUG(log::kHdhr, "Import: fetching lineup from '{}'", url);
-  fetch_thread_ = std::thread([this, alive, url] {
-    log::set_thread_name("hdhr-fetch");
+  bg::run("hdhr-fetch", [life = life_, url, this] {
     try {
       auto channels = fetch_lineup(url);
-      Glib::signal_idle().connect_once(
-          [this, alive, channels = std::move(channels)]() mutable {
-            if (!alive || !alive->load()) {
-              return;
-            }
-            on_fetch_ok(channels);
-          });
+      bg::post(life, [this, channels = std::move(channels)] { on_fetch_ok(channels); });
     } catch (const HdhrError& exc) {
       TV_LOG_ERROR(log::kHdhr, "HDHomeRun import failed: {}", exc.what());
-      const std::string message = exc.what();
-      Glib::signal_idle().connect_once([this, alive, message] {
-        if (!alive || !alive->load()) {
-          return;
-        }
+      bg::post(life, [this, message = std::string(exc.what())] {
         on_fetch_failed(message);
       });
     } catch (const std::exception& exc) {
       TV_LOG_ERROR(log::kHdhr, "Unexpected HDHomeRun import failure: {}",
                    log::describe(exc));
-      const std::string message =
-          std::string("Unexpected error: ") + exc.what() + ". See " +
-          log::file_path().string();
-      Glib::signal_idle().connect_once([this, alive, message] {
-        if (!alive || !alive->load()) {
-          return;
-        }
+      bg::post(life, [this, message = std::string("Unexpected error: ") + exc.what()] {
         on_fetch_failed(message);
       });
     }
   });
 }
 
+void HdhrImportDialog::set_status(const std::string& text,
+                                  const std::string& details) {
+  status_label_.set_text(text);
+  status_label_.set_tooltip_text(details.empty() ? text : details);
+}
+
 void HdhrImportDialog::on_fetch_failed(const std::string& message) {
   fetching_ = false;
   fetch_btn_.set_sensitive(true);
   url_entry_.set_sensitive(true);
-  status_label_.set_text(message + "\nDetails: " + log::file_path().string());
+  set_status("Fetch failed: " + message,
+             message + "\nDetails: " + log::file_path().string());
   select_all_btn_.set_sensitive(false);
   select_none_btn_.set_sensitive(false);
   update_ok_sensitivity();
@@ -171,7 +265,7 @@ void HdhrImportDialog::on_fetch_ok(const std::vector<HdhrChannel>& channels) {
   } else {
     status += ".";
   }
-  status_label_.set_text(status);
+  set_status(status);
   select_all_btn_.set_sensitive(true);
   select_none_btn_.set_sensitive(true);
   update_ok_sensitivity();

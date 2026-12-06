@@ -68,10 +68,11 @@ class MpvPlayer {
 
   mpv_handle* player_ = nullptr;
   FullscreenHandler on_fullscreen_;
-  int volume_ = 80;
-  bool muted_ = false;
-  bool fullscreen_ = false;
-  bool osc_enabled_ = true;
+  // Written on the UI thread, read on the worker and event threads.
+  std::atomic<int> volume_{80};
+  std::atomic<bool> muted_{false};
+  std::atomic<bool> fullscreen_{false};
+  std::atomic<bool> osc_enabled_{true};
 
   mutable std::mutex lock_;
   std::optional<std::string> media_url_;

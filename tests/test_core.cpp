@@ -96,7 +96,9 @@ TEST_CASE("parse_lineup skips entries without url and marks drm", "[hdhr]") {
       {{{"GuideNumber", "2.1"},
         {"GuideName", "NBC"},
         {"URL", "http://192.168.1.27:5004/auto/v2.1"},
-        {"Tags", "favorite"}},
+        {"Tags", "favorite"},
+        {"SignalStrength", 85},
+        {"SignalQuality", 140}},
        {{"GuideNumber", "4.1"},
         {"GuideName", "FOX"},
         {"URL", "http://192.168.1.27:5004/auto/v4.1"},
@@ -107,6 +109,10 @@ TEST_CASE("parse_lineup skips entries without url and marks drm", "[hdhr]") {
   REQUIRE(channels[0].display_name() == "2.1  NBC");
   REQUIRE(channels[1].display_name() == "4.1  FOX  (DRM)");
   REQUIRE(channels[1].has_drm());
+  REQUIRE(channels[0].signal_strength == 85);
+  REQUIRE(channels[0].signal_quality == 100);  // clamped
+  REQUIRE_FALSE(channels[1].signal_strength);
+  REQUIRE_FALSE(channels[1].signal_quality);
 }
 
 TEST_CASE("parse_lineup scan in progress", "[hdhr]") {
@@ -277,5 +283,114 @@ TEST_CASE("settings first start and roundtrip", "[settings]") {
 
   tv::AppSettings{false}.save(path);
   REQUIRE_FALSE(tv::AppSettings::load(path).osc_enabled);
+  fs::remove_all(tmp);
+}
+
+TEST_CASE("settings keep guide_enabled and survive bad files", "[settings]") {
+  const auto tmp = fs::temp_directory_path() / "tv-cpp-test-settings-bad";
+  fs::remove_all(tmp);
+  fs::create_directories(tmp);
+  const auto path = tmp / "settings.json";
+
+  tv::AppSettings off;
+  off.guide_enabled = false;
+  off.save(path);
+  REQUIRE_FALSE(tv::AppSettings::load(path).guide_enabled);
+  REQUIRE(tv::AppSettings::load(path).osc_enabled);
+
+  { std::ofstream(path) << "[1, 2]"; }  // not an object
+  REQUIRE(tv::AppSettings::load(path).guide_enabled);
+  { std::ofstream(path) << "{broken"; }  // not JSON
+  REQUIRE(tv::AppSettings::load(path).osc_enabled);
+  { std::ofstream(path) << R"({"osc_enabled": false})"; }  // older file
+  const auto old = tv::AppSettings::load(path);
+  REQUIRE_FALSE(old.osc_enabled);
+  REQUIRE(old.guide_enabled);
+
+  // Saving into a path that is a directory fails loudly.
+  fs::create_directories(tmp / "dir.json");
+  REQUIRE_THROWS_AS(tv::AppSettings{}.save(tmp / "dir.json"), std::system_error);
+  fs::remove_all(tmp);
+}
+
+TEST_CASE("channel store loads legacy and messy files", "[store]") {
+  const auto tmp = fs::temp_directory_path() / "tv-cpp-test-store-messy";
+  fs::remove_all(tmp);
+  fs::create_directories(tmp);
+  const auto path = tmp / "channels.json";
+
+  // Bare array (older format), junk entries skipped, missing ids generated.
+  {
+    std::ofstream(path) << R"([
+      {"name":" A ","url":" http://h/a ","id":"a1","favorite":true},
+      {"name":"B","url":"http://h/b"},
+      {"name":"","url":"http://h/c"},
+      {"name":"D"},
+      42
+    ])";
+  }
+  tv::ChannelStore store(path);
+  REQUIRE(store.list().size() == 2);
+  REQUIRE(store.get("a1")->name == "A");
+  REQUIRE(store.get("a1")->url == "http://h/a");
+  REQUIRE_FALSE(store.list()[1].id.empty());
+
+  // Unknown shapes and broken JSON load as empty and rewrite a clean file.
+  { std::ofstream(path) << R"({"other": 1})"; }
+  REQUIRE(tv::ChannelStore(path).list().empty());
+  { std::ofstream(path) << "{broken"; }
+  REQUIRE(tv::ChannelStore(path).list().empty());
+  std::ifstream in(path);
+  const std::string content((std::istreambuf_iterator<char>(in)),
+                            std::istreambuf_iterator<char>());
+  REQUIRE(content.find("\"channels\": []") != std::string::npos);
+  fs::remove_all(tmp);
+}
+
+TEST_CASE("channel store lookups and navigation", "[store]") {
+  const auto tmp = fs::temp_directory_path() / "tv-cpp-test-store-nav";
+  fs::remove_all(tmp);
+  tv::ChannelStore store(tmp / "channels.json");
+  REQUIRE_FALSE(store.neighbor("x", 1));
+  const auto a = store.add("A", "http://h/a");
+  const auto b = store.add("B", "http://h/b");
+  const auto c = store.add("C", "http://h/c");
+
+  REQUIRE(store.index_of(b.id) == 1);
+  REQUIRE(store.index_of("missing") == -1);
+  REQUIRE_FALSE(store.get("missing"));
+  REQUIRE(store.neighbor(a.id, 1)->id == b.id);
+  REQUIRE(store.neighbor(a.id, -1)->id == c.id);  // wraps
+  REQUIRE(store.neighbor("missing", 1)->id == a.id);
+  REQUIRE_FALSE(store.update("missing", "x", "y"));
+  REQUIRE_FALSE(store.set_favorite("missing", true));
+  REQUIRE_FALSE(store.remove("missing"));
+  REQUIRE(store.remove(b.id));
+  REQUIRE(store.list().size() == 2);
+  fs::remove_all(tmp);
+}
+
+TEST_CASE("favorite and remove roll back on save failure", "[store]") {
+  const auto tmp = fs::temp_directory_path() / "tv-cpp-test-store-rollback";
+  fs::remove_all(tmp);
+  fs::create_directories(tmp);
+  FailSaveStore store(tmp / "channels.json");
+  const auto a = store.add("A", "http://h/a");
+  store.fail = true;
+  REQUIRE_THROWS_AS(store.set_favorite(a.id, true), std::system_error);
+  REQUIRE_FALSE(store.get(a.id)->favorite);
+  REQUIRE_THROWS_AS(store.remove(a.id), std::system_error);
+  REQUIRE(store.get(a.id));
+  fs::remove_all(tmp);
+}
+
+TEST_CASE("channel store save reports an unwritable location", "[store]") {
+  const auto tmp = fs::temp_directory_path() / "tv-cpp-test-store-unwritable";
+  fs::remove_all(tmp);
+  fs::create_directories(tmp / "channels.json");  // a directory, not a file
+  tv::ChannelStore store(tmp / "channels.json");  // load fails, rewrite fails: logged
+  REQUIRE(store.list().empty());
+  REQUIRE_THROWS_AS(store.add("A", "http://h/a"), std::system_error);
+  REQUIRE(store.list().empty());
   fs::remove_all(tmp);
 }

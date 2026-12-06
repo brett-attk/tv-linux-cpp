@@ -1,5 +1,6 @@
 #include "view/main_window.hpp"
 
+#include "app.hpp"
 #include "infra/app_icon.hpp"
 #include "infra/log.hpp"
 #include "presenter/main_presenter.hpp"
@@ -7,7 +8,7 @@
 namespace tv {
 
 MainWindow::MainWindow() : Gtk::ApplicationWindow(), menu_bar_() {
-  set_title("TV");
+  set_title(kAppDisplayName);
   set_default_size(1100, 650);
   set_border_width(0);
   if (auto icon = load_app_icon(256)) {
@@ -134,6 +135,17 @@ Gtk::MenuBar* MainWindow::build_menu_bar() {
     }
   });
   settings_menu->append(*import_item);
+
+  auto* refresh_item =
+      Gtk::manage(new Gtk::MenuItem("Refresh Guide and Signal Data"));
+  refresh_item->set_tooltip_text(
+      "Download the TV guide and read signal levels from the HDHomeRun now");
+  refresh_item->signal_activate().connect([this] {
+    if (presenter_) {
+      presenter_->refresh_channel_data();
+    }
+  });
+  settings_menu->append(*refresh_item);
 
   settings_menu->append(*Gtk::manage(new Gtk::SeparatorMenuItem()));
 

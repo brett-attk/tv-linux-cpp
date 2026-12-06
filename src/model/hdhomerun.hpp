@@ -18,6 +18,9 @@ struct HdhrChannel {
   std::string guide_name;
   std::string url;
   std::vector<std::string> tags;
+  // 0-100, recorded by the device at its last channel scan.
+  std::optional<int> signal_strength;
+  std::optional<int> signal_quality;
 
   bool has_drm() const;
   std::string display_name() const;

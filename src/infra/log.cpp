@@ -38,8 +38,10 @@ constexpr std::size_t kMaxPending = 2000;
 
 // ---- thread names ---------------------------------------------------------
 
-std::mutex g_thread_names_mutex;
-std::unordered_map<std::size_t, std::string> g_thread_names;
+// Leaked on purpose: detached worker threads may log during process exit.
+std::mutex& g_thread_names_mutex = *new std::mutex;
+std::unordered_map<std::size_t, std::string>& g_thread_names =
+    *new std::unordered_map<std::size_t, std::string>;
 
 /**
  * Name of the thread with OS id `tid`. Resolved from the id stored in the
@@ -280,16 +282,144 @@ std::string redact_headers(std::string_view text) {
   return out;
 }
 
+bool is_value_end(char c) {
+  return std::isspace(static_cast<unsigned char>(c)) || c == '"' || c == '\'' ||
+         c == '&' || c == ';' || c == ',' || c == '}' || c == ']' || c == ')' ||
+         c == '<' || c == '>';
+}
+
+/**
+ * Query strings without a scheme, e.g. curl's request line
+ * "GET /api/guide.php?DeviceAuth=abc HTTP/1.1": masks every value.
+ */
+std::string redact_bare_queries(std::string_view text) {
+  std::string out;
+  std::size_t pos = 0;
+  std::size_t q;
+  while ((q = text.find('?', pos)) != std::string_view::npos) {
+    // Must follow a path-like token and start a "name=" pair.
+    std::size_t name_end = q + 1;
+    while (name_end < text.size() &&
+           (std::isalnum(static_cast<unsigned char>(text[name_end])) ||
+            text[name_end] == '_' || text[name_end] == '-' || text[name_end] == '.')) {
+      ++name_end;
+    }
+    const bool query = q > 0 && !std::isspace(static_cast<unsigned char>(text[q - 1])) &&
+                       name_end > q + 1 && name_end < text.size() &&
+                       text[name_end] == '=';
+    if (!query) {
+      out.append(text.substr(pos, q + 1 - pos));
+      pos = q + 1;
+      continue;
+    }
+    std::size_t end = q + 1;
+    while (end < text.size() && !std::isspace(static_cast<unsigned char>(text[end])) &&
+           text[end] != '"' && text[end] != '\'' && text[end] != '<' && text[end] != '>') {
+      ++end;
+    }
+    out.append(text.substr(pos, q + 1 - pos));
+    out.append(redact_query(text.substr(q + 1, end - q - 1)));
+    pos = end;
+  }
+  out.append(text.substr(pos));
+  return out;
+}
+
+/** "user:pass@host" without a scheme (e.g. typed into the import dialog). */
+std::string redact_bare_userinfo(std::string_view text) {
+  std::string out;
+  std::size_t pos = 0;
+  std::size_t at;
+  while ((at = text.find('@', pos)) != std::string_view::npos) {
+    std::size_t start = at;
+    while (start > pos && !ends_url(text[start - 1]) && text[start - 1] != '/' &&
+           text[start - 1] != '@' && text[start - 1] != '(' && text[start - 1] != '[') {
+      --start;
+    }
+    const std::string_view userinfo = text.substr(start, at - start);
+    const bool host_follows =
+        at + 1 < text.size() && std::isalnum(static_cast<unsigned char>(text[at + 1]));
+    if (host_follows && userinfo.find(':') != std::string_view::npos &&
+        userinfo != kMask) {
+      out.append(text.substr(pos, start - pos));
+      out.append(kMask);
+      out.push_back('@');
+    } else {
+      out.append(text.substr(pos, at + 1 - pos));
+    }
+    pos = at + 1;
+  }
+  out.append(text.substr(pos));
+  return out;
+}
+
+constexpr std::string_view kSecretKeys[] = {
+    "deviceauth", "password", "passwd", "pwd", "access_token", "refresh_token",
+    "api_key", "apikey", "token", "secret", "auth"};
+
+/**
+ * Values of credential-like keys in any form: key=value, key: value,
+ * "key": "value" (JSON), 'key': 'value'.
+ */
+std::string redact_secret_keys(std::string_view text) {
+  std::string out;
+  std::size_t pos = 0;
+  while (pos < text.size()) {
+    std::size_t best = std::string_view::npos;
+    std::size_t value_start = 0;
+    std::size_t value_end = 0;
+    for (const auto key : kSecretKeys) {
+      std::size_t hit = pos;
+      while ((hit = ifind(text, key, hit)) != std::string_view::npos && hit < best) {
+        const char before = hit == 0 ? ' ' : text[hit - 1];
+        const bool token_start =
+            !std::isalnum(static_cast<unsigned char>(before)) && before != '_' && before != '-';
+        std::size_t i = hit + key.size();
+        if (i < text.size() && (text[i] == '"' || text[i] == '\'')) {
+          ++i;
+        }
+        while (i < text.size() && text[i] == ' ') {
+          ++i;
+        }
+        if (!token_start || i >= text.size() || (text[i] != '=' && text[i] != ':')) {
+          ++hit;
+          continue;
+        }
+        ++i;
+        while (i < text.size() && text[i] == ' ') {
+          ++i;
+        }
+        char quote = 0;
+        if (i < text.size() && (text[i] == '"' || text[i] == '\'')) {
+          quote = text[i++];
+        }
+        std::size_t end = i;
+        while (end < text.size() &&
+               (quote ? text[end] != quote : !is_value_end(text[end]))) {
+          ++end;
+        }
+        if (end > i && text.substr(i, end - i) != kMask) {
+          best = hit;
+          value_start = i;
+          value_end = end;
+        }
+        break;
+      }
+    }
+    if (best == std::string_view::npos) {
+      break;
+    }
+    out.append(text.substr(pos, value_start - pos));
+    out.append(kMask);
+    pos = value_end;
+  }
+  out.append(text.substr(std::min(pos, text.size())));
+  return out;
+}
+
 /** Cheap pre-check so ordinary messages are not copied. */
 bool may_hold_secret(std::string_view text) {
-  if (text.find("://") != std::string_view::npos) {
-    return true;
-  }
-  if (text.find(':') == std::string_view::npos) {
-    return false;
-  }
-  return ifind(text, "authorization") != std::string_view::npos ||
-         ifind(text, "cookie") != std::string_view::npos;
+  return text.find_first_of(":=@?") != std::string_view::npos;
 }
 
 // ---- pattern flags --------------------------------------------------------
@@ -738,7 +868,9 @@ fs::path file_path() {
 // ---- helpers --------------------------------------------------------------
 
 std::string redact(std::string_view text) {
-  return redact_headers(redact_urls(text));
+  // URLs first (they own their userinfo/query), then everything else.
+  return redact_secret_keys(redact_bare_userinfo(
+      redact_bare_queries(redact_headers(redact_urls(text)))));
 }
 
 std::string describe(const std::exception& exc) {

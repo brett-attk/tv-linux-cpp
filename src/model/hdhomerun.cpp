@@ -169,6 +169,14 @@ std::vector<std::string> parse_tags(const nlohmann::json& raw) {
   return tags;
 }
 
+std::optional<int> percent_field(const nlohmann::json& item, const char* key) {
+  const auto it = item.find(key);
+  if (it == item.end() || !it->is_number()) {
+    return std::nullopt;
+  }
+  return std::clamp(it->get<int>(), 0, 100);
+}
+
 JsonGetter default_getter() {
   return [](const std::string& url, double timeout) {
     return http_get_json(url, timeout);
@@ -271,8 +279,11 @@ nlohmann::json http_get_json(const std::string& url, double timeout) {
   curl_easy_setopt(curl.get(), CURLOPT_URL, safe_url.c_str());
   curl_easy_setopt(curl.get(), CURLOPT_ACCEPT_ENCODING, "");
   curl_easy_setopt(curl.get(), CURLOPT_USERAGENT, "tv-cpp/1.0");
-  curl_easy_setopt(curl.get(), CURLOPT_TIMEOUT, timeout);
-  curl_easy_setopt(curl.get(), CURLOPT_CONNECTTIMEOUT, timeout);
+  // curl_easy_setopt is variadic: the value must be exactly a long. (Passing
+  // the double directly left the timeouts unset, so requests could hang.)
+  const long timeout_ms = std::max(1L, static_cast<long>(timeout * 1000.0));
+  curl_easy_setopt(curl.get(), CURLOPT_TIMEOUT_MS, timeout_ms);
+  curl_easy_setopt(curl.get(), CURLOPT_CONNECTTIMEOUT_MS, timeout_ms);
   curl_easy_setopt(curl.get(), CURLOPT_FOLLOWLOCATION, 0L);
   curl_easy_setopt(curl.get(), CURLOPT_NOSIGNAL, 1L);
   // Defense in depth: only allow http(s) even if a future change weakens
@@ -432,6 +443,8 @@ std::vector<HdhrChannel> parse_lineup(const nlohmann::json& payload) {
                         ? item["guideName"].get<std::string>()
                         : item["guideName"].dump());
     }
+    channel.signal_strength = percent_field(item, "SignalStrength");
+    channel.signal_quality = percent_field(item, "SignalQuality");
     if (item.contains("Tags")) {
       channel.tags = parse_tags(item["Tags"]);
     } else if (item.contains("tags")) {

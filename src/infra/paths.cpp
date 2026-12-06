@@ -26,6 +26,14 @@ fs::path Paths::state_dir() {
   return xdg_home("XDG_STATE_HOME", ".local/state");
 }
 
+fs::path Paths::cache_dir() {
+  return xdg_home("XDG_CACHE_HOME", ".cache");
+}
+
+fs::path Paths::guide_cache_file() {
+  return cache_dir() / "guide.json";
+}
+
 fs::path Paths::channels_file() {
   return config_dir() / "channels.json";
 }

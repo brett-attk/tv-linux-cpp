@@ -3,9 +3,11 @@
 #include "infra/log.hpp"
 #include "infra/perf.hpp"
 #include "model/persist.hpp"
+#include "view/channel_list.hpp"
 #include "view/dialogs.hpp"
 #include "view/import_dialog.hpp"
 #include "view/main_window.hpp"
+#include "view/playback_bar.hpp"
 
 #include <algorithm>
 #include <stdexcept>
@@ -15,7 +17,8 @@
 namespace tv {
 
 MainPresenter::MainPresenter(MainWindow& window)
-    : window_(window),
+    : watchdog_(),
+      window_(window),
       settings_(AppSettings::load()),
       store_(),
       player_(settings_.osc_enabled) {
@@ -29,6 +32,26 @@ MainPresenter::MainPresenter(MainWindow& window)
 
   window_.controls().set_osc_active(settings_.osc_enabled);
   window_.channels().reload(store_.list());
+  // Controllers only ever call these on the UI thread.
+  auto guide_deps = GuideController::default_deps();
+  guide_deps.show_channel = [this](const std::string& id, const std::string& line,
+                                   const std::string& tooltip) {
+    window_.channels().set_guide_info(id, line, tooltip);
+  };
+  guide_deps.show_playing = [this](const std::string& details) {
+    window_.controls().set_now_show(details);
+  };
+  guide_ = std::make_unique<GuideController>(std::move(guide_deps),
+                                             settings_.guide_enabled);
+  guide_->set_channels(store_.list());
+
+  auto signal_deps = SignalController::default_deps();
+  signal_deps.show = [this](const std::string& id, std::optional<SignalColor> color,
+                            const std::string& tooltip, bool live) {
+    window_.channels().set_signal(id, color, tooltip, live);
+  };
+  signal_ = std::make_unique<SignalController>(std::move(signal_deps));
+  signal_->set_channels(store_.list());
 
   window_.video_area().signal_realize().connect(
       sigc::mem_fun(*this, &MainPresenter::on_video_realize));
@@ -112,6 +135,12 @@ void MainPresenter::reload_list(const std::optional<std::string>& select_id) {
   }
   window_.channels().reload(store_.list(), select_id ? select_id : playing_id,
                             playing_id);
+  if (guide_) {
+    guide_->set_channels(store_.list());
+  }
+  if (signal_) {
+    signal_->set_channels(store_.list());
+  }
 }
 
 std::optional<Channel> MainPresenter::selected_channel() const {
@@ -165,6 +194,12 @@ void MainPresenter::play_channel(const Channel& channel) {
   const auto size = snapshot_window_size();
   current_ = channel;
   window_.controls().set_now_playing(channel.name);
+  if (guide_) {
+    guide_->set_playing(channel);
+  }
+  if (signal_) {
+    signal_->set_playing(channel);
+  }
   if (player_ready_) {
     player_.play(channel.url);
   }
@@ -173,12 +208,28 @@ void MainPresenter::play_channel(const Channel& channel) {
   schedule_size_restore(size, true);
 }
 
+void MainPresenter::refresh_channel_data() {
+  TV_LOG_INFO(log::kPresenter, "Refreshing guide and signal data on request");
+  if (guide_) {
+    guide_->refresh_now();
+  }
+  if (signal_) {
+    signal_->refresh_now();
+  }
+}
+
 void MainPresenter::stop_playback() {
   TV_LOG_INFO(log::kPresenter, "Stopping playback");
   const auto size = snapshot_window_size();
   current_.reset();
   window_.controls().set_now_playing(std::nullopt);
   window_.channels().set_playing(std::nullopt);
+  if (guide_) {
+    guide_->set_playing(std::nullopt);
+  }
+  if (signal_) {
+    signal_->set_playing(std::nullopt);
+  }
   if (player_ready_) {
     player_.stop();
   }

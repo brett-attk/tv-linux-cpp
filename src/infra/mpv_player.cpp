@@ -1,5 +1,6 @@
 #include "infra/mpv_player.hpp"
 
+#include "infra/background.hpp"
 #include "infra/log.hpp"
 #include "infra/log_bridges.hpp"
 
@@ -135,13 +136,16 @@ void MpvPlayer::attach(int64_t wid) {
     set_option_string(mpv, "idle", "yes");
     set_option_string(mpv, "input-default-bindings", "yes");
     set_option_string(mpv, "input-vo-keyboard", "yes");
-    set_option_string(mpv, "osc", osc_enabled_ ? "yes" : "no");
+    set_option_string(mpv, "osc", osc_enabled_.load() ? "yes" : "no");
     set_option_string(mpv, "keepaspect", "yes");
     set_option_string(mpv, "keepaspect-window", "no");
+    // Channels are direct streams (HDHomeRun, m3u8): never hand a failed
+    // address to yt-dlp, which only re-requests it and delays the error ~10 s.
+    set_option_string(mpv, "ytdl", "no");
     set_option_string(mpv, "cache", "yes");
     set_option_string(mpv, "demuxer-max-bytes", "8MiB");
     set_option_string(mpv, "demuxer-readahead-secs", "1.5");
-    set_option_string(mpv, "volume", std::to_string(volume_).c_str());
+    set_option_string(mpv, "volume", std::to_string(volume_.load()).c_str());
 
     if (const int rc = mpv_initialize(mpv); rc < 0) {
       mpv_terminate_destroy(mpv);
@@ -310,7 +314,7 @@ bool MpvPlayer::set_mute(bool muted) {
   return muted_;
 }
 
-bool MpvPlayer::mute_toggle() { return set_mute(!muted_); }
+bool MpvPlayer::mute_toggle() { return set_mute(!muted_.load()); }
 
 void MpvPlayer::apply_audio_state() {
   mpv_handle* player = nullptr;
@@ -479,14 +483,24 @@ void MpvPlayer::shutdown() {
   }
   jobs_cv_.notify_all();
 
-  if (quit_future.wait_for(std::chrono::milliseconds(1500)) ==
-      std::future_status::timeout) {
-    TV_LOG_WARN(log::kMpv, "mpv quit timed out; forcing teardown");
-  }
+  const bool quit_ok = quit_future.wait_for(std::chrono::milliseconds(1500)) !=
+                       std::future_status::timeout;
 
-  // Event thread must stop before terminate_destroy.
+  // Event thread must stop before terminate_destroy (it wakes every 200 ms).
   if (event_thread_.joinable()) {
     event_thread_.join();
+  }
+
+  if (!quit_ok) {
+    // The worker is stuck inside libmpv, possibly holding the handle. Do not
+    // destroy the handle under it and do not wait for it: leave both to the
+    // OS and have main() exit without running static destructors.
+    TV_LOG_ERROR(log::kMpv, "mpv did not quit within 1.5 s; abandoning it");
+    bg::note_unclean_shutdown("mpv did not quit");
+    if (worker_.joinable()) {
+      worker_.detach();
+    }
+    return;
   }
 
   if (*handle_out) {

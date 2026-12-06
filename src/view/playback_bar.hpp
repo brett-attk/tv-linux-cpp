@@ -18,6 +18,8 @@ class PlaybackBar : public Gtk::Box {
               Action on_fullscreen, bool osc_enabled);
 
   void set_now_playing(const std::optional<std::string>& name);
+  /** Current show for the playing channel; shown in the label's tooltip. */
+  void set_now_show(const std::string& details);
   void set_volume(int volume, bool muted);
   void set_muted(bool muted);
   void set_osc_active(bool enabled);

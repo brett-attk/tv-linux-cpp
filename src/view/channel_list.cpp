@@ -1,5 +1,8 @@
 #include "view/channel_list.hpp"
 
+#include <algorithm>
+#include <cmath>
+
 namespace tv {
 namespace {
 constexpr const char* kPlayIcon = "media-playback-start-symbolic";
@@ -7,6 +10,105 @@ constexpr const char* kStopIcon = "media-playback-stop-symbolic";
 constexpr const char* kFavoriteIcon = "emblem-favorite-symbolic";
 constexpr int kBtnSize = 28;
 constexpr int kHeartSize = 16;
+constexpr double kDotDiameter = 6.75;  // drawn size
+constexpr int kDotBox = 7;              // widget size (whole pixels)
+// The row's left margin; the same gap is kept to the right of the dot.
+constexpr int kRowMarginStart = 8;
+constexpr int kRowSpacing = 4;
+// Divider between channels: the theme's text colour, barely visible. (The
+// theme's own separator is black at 10% alpha in Yaru-dark: invisible.)
+constexpr double kDividerAlpha = 0.12;
+
+/** 1px line in the text colour at kDividerAlpha; follows light/dark themes. */
+class Divider : public Gtk::DrawingArea {
+ public:
+  Divider() {
+    set_size_request(-1, 1);
+    set_hexpand(true);
+  }
+
+ protected:
+  bool on_draw(const Cairo::RefPtr<Cairo::Context>& cr) override {
+    auto ctx = get_style_context();
+    const Gdk::RGBA fg = ctx->get_color(ctx->get_state());
+    cr->set_source_rgba(fg.get_red(), fg.get_green(), fg.get_blue(),
+                        fg.get_alpha() * kDividerAlpha);
+    cr->rectangle(0, 0, get_allocated_width(), get_allocated_height());
+    cr->fill();
+    return true;
+  }
+};
+constexpr double kScanSignalOpacity = 0.8;
+
+/**
+ * The theme pads list rows (Yaru: 2px), which would add to the space left of
+ * the signal dot. Shrink the row content's left margin by that padding so the
+ * dot has exactly kRowMarginStart on both sides. Re-run on theme changes.
+ */
+void balance_left_gap(Gtk::ListBoxRow* row) {
+  auto* child = row->get_child();
+  if (!child) {
+    return;
+  }
+  auto ctx = row->get_style_context();
+  const auto state = ctx->get_state();
+  const int theme_left =
+      ctx->get_padding(state).get_left() + ctx->get_border(state).get_left();
+  const int margin = std::max(0, kRowMarginStart - theme_left);
+  if (child->get_margin_start() != margin) {
+    child->set_margin_start(margin);
+  }
+}
+
+/** Small filled circle in the signal colour; draws nothing without one. */
+class SignalDot : public Gtk::DrawingArea {
+ public:
+  SignalDot() {
+    set_size_request(kDotBox, kDotBox);
+    // Row spacing plus this margin equals the row's left margin.
+    set_margin_end(kRowMarginStart - kRowSpacing);
+    set_valign(Gtk::ALIGN_CENTER);
+    set_halign(Gtk::ALIGN_CENTER);
+  }
+
+  void set_state(std::optional<tv::SignalColor> color, bool live) {
+    if (color == color_ && live == live_) {
+      return;
+    }
+    color_ = color;
+    live_ = live;
+    queue_draw();
+  }
+
+ protected:
+  bool on_draw(const Cairo::RefPtr<Cairo::Context>& cr) override {
+    if (!color_) {
+      return true;
+    }
+    double r = 0.0, g = 0.0, b = 0.0;
+    switch (*color_) {
+      case tv::SignalColor::Good:  // #2ec27e
+        r = 0x2e / 255.0, g = 0xc2 / 255.0, b = 0x7e / 255.0;
+        break;
+      case tv::SignalColor::Mid:  // #e5a50a
+        r = 0xe5 / 255.0, g = 0xa5 / 255.0, b = 0x0a / 255.0;
+        break;
+      case tv::SignalColor::Bad:  // #e01b24
+        r = 0xe0 / 255.0, g = 0x1b / 255.0, b = 0x24 / 255.0;
+        break;
+    }
+    const double w = get_allocated_width();
+    const double h = get_allocated_height();
+    cr->arc(w / 2.0, h / 2.0, kDotDiameter / 2.0, 0.0, 2.0 * M_PI);
+    cr->set_source_rgba(r, g, b, live_ ? 1.0 : kScanSignalOpacity);
+    cr->fill();
+    return true;
+  }
+
+ private:
+  std::optional<tv::SignalColor> color_;
+  bool live_ = false;
+};
 }  // namespace
 
 ChannelListPane::ChannelListPane(PlayHandler on_play, StopHandler on_stop,
@@ -38,6 +140,21 @@ ChannelListPane::ChannelListPane(PlayHandler on_play, StopHandler on_stop,
   scrolled->set_shadow_type(Gtk::SHADOW_IN);
 
   list_box_.set_selection_mode(Gtk::SELECTION_SINGLE);
+  // Faint 1px line above every row but the first.
+  list_box_.set_header_func([](Gtk::ListBoxRow* row, Gtk::ListBoxRow* before) {
+    if (!before) {
+      if (row->get_header()) {
+        row->unset_header();
+      }
+      return;
+    }
+    if (row->get_header()) {
+      return;
+    }
+    auto* divider = Gtk::manage(new Divider());
+    divider->show();
+    row->set_header(*divider);
+  });
   list_box_.signal_row_selected().connect(
       [this](Gtk::ListBoxRow*) { update_play_buttons(); });
   list_box_.add_events(Gdk::BUTTON_PRESS_MASK);
@@ -73,6 +190,8 @@ void ChannelListPane::reload(const std::vector<Channel>& channels,
   for (const auto& channel : channels) {
     auto* row = make_row(channel);
     list_box_.append(*row);
+    balance_left_gap(row);  // needs the row inside the list for theme rules
+    row->signal_style_updated().connect([row] { balance_left_gap(row); });
     if (select_id && channel.id == *select_id) {
       selected = row;
     } else if (playing_id && channel.id == *playing_id && !selected) {
@@ -114,11 +233,15 @@ std::optional<std::string> ChannelListPane::selected_id() const {
 
 Gtk::ListBoxRow* ChannelListPane::make_row(const Channel& channel) {
   auto* row = Gtk::manage(new Gtk::ListBoxRow());
-  auto* box = Gtk::manage(new Gtk::Box(Gtk::ORIENTATION_HORIZONTAL, 4));
-  box->set_margin_start(8);
+  auto* box = Gtk::manage(new Gtk::Box(Gtk::ORIENTATION_HORIZONTAL, kRowSpacing));
+  box->set_margin_start(kRowMarginStart);
   box->set_margin_end(4);
   box->set_margin_top(4);
   box->set_margin_bottom(4);
+
+  // Signal dot, leftmost so dots line up; its space is always reserved.
+  auto* signal = Gtk::manage(new SignalDot());
+  box->pack_start(*signal, Gtk::PACK_SHRINK);
 
   if (channel.favorite) {
     auto* heart = Gtk::manage(
@@ -128,10 +251,24 @@ Gtk::ListBoxRow* ChannelListPane::make_row(const Channel& channel) {
     box->pack_start(*heart, Gtk::PACK_SHRINK);
   }
 
+  // Name with the guide line underneath. The guide line always takes up its
+  // space (blank when there is no data) so rows never change height.
+  auto* text = Gtk::manage(new Gtk::Box(Gtk::ORIENTATION_VERTICAL, 0));
+  text->set_hexpand(true);
+  text->set_valign(Gtk::ALIGN_CENTER);
   auto* label = Gtk::manage(new Gtk::Label(channel.name, Gtk::ALIGN_START));
   label->set_ellipsize(Pango::ELLIPSIZE_END);
-  label->set_hexpand(true);
-  box->pack_start(*label, Gtk::PACK_EXPAND_WIDGET);
+  auto* guide = Gtk::manage(new Gtk::Label(" ", Gtk::ALIGN_START));
+  guide->set_ellipsize(Pango::ELLIPSIZE_END);
+  guide->set_single_line_mode(true);
+  guide->get_style_context()->add_class("dim-label");
+  Pango::AttrList attrs;
+  auto scale = Pango::Attribute::create_attr_scale(0.85);
+  attrs.insert(scale);
+  guide->set_attributes(attrs);
+  text->pack_start(*label, Gtk::PACK_SHRINK);
+  text->pack_start(*guide, Gtk::PACK_SHRINK);
+  box->pack_start(*text, Gtk::PACK_EXPAND_WIDGET);
 
   auto* slot = Gtk::manage(new Gtk::Box(Gtk::ORIENTATION_HORIZONTAL));
   slot->set_size_request(kBtnSize, kBtnSize);
@@ -155,8 +292,41 @@ Gtk::ListBoxRow* ChannelListPane::make_row(const Channel& channel) {
   box->pack_end(*slot, Gtk::PACK_SHRINK);
 
   row->add(*box);
-  rows_[row] = RowMeta{channel.id, channel.favorite, play_btn, image};
+  rows_[row] = RowMeta{channel.id, channel.favorite, play_btn, image, guide, signal};
   return row;
+}
+
+void ChannelListPane::set_guide_info(const std::string& channel_id,
+                                     const std::string& line,
+                                     const std::string& tooltip) {
+  for (auto& [row, meta] : rows_) {
+    if (meta.channel_id != channel_id || !meta.guide_label) {
+      continue;
+    }
+    const Glib::ustring text = line.empty() ? " " : line;
+    if (meta.guide_label->get_text() != text) {
+      meta.guide_label->set_text(text);
+    }
+    if (row->get_tooltip_text() != tooltip) {
+      row->set_tooltip_text(tooltip);
+    }
+    return;
+  }
+}
+
+void ChannelListPane::set_signal(const std::string& channel_id,
+                                 std::optional<SignalColor> color,
+                                 const std::string& tooltip, bool live) {
+  for (auto& [row, meta] : rows_) {
+    if (meta.channel_id != channel_id || !meta.signal_dot) {
+      continue;
+    }
+    static_cast<SignalDot*>(meta.signal_dot)->set_state(color, live);
+    if (meta.signal_dot->get_tooltip_text() != tooltip) {
+      meta.signal_dot->set_tooltip_text(tooltip);
+    }
+    return;
+  }
 }
 
 void ChannelListPane::popup_channel_menu() {

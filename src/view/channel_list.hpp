@@ -1,6 +1,7 @@
 #pragma once
 
 #include "model/channel.hpp"
+#include "model/hdhr_signal.hpp"
 
 #include <functional>
 #include <map>
@@ -28,6 +29,16 @@ class ChannelListPane : public Gtk::Box {
   void set_playing(const std::optional<std::string>& channel_id);
   void select(const std::string& channel_id);
   std::optional<std::string> selected_id() const;
+  /** Second line under the channel name ("" clears it) and the row tooltip. */
+  void set_guide_info(const std::string& channel_id, const std::string& line,
+                      const std::string& tooltip);
+  /**
+   * Signal dot left of the channel number: green/yellow/red, or nothing for
+   * nullopt. Live readings are drawn at full strength, scan levels slightly
+   * faded.
+   */
+  void set_signal(const std::string& channel_id, std::optional<SignalColor> color,
+                  const std::string& tooltip, bool live);
 
  private:
   struct RowMeta {
@@ -35,6 +46,8 @@ class ChannelListPane : public Gtk::Box {
     bool favorite = false;
     Gtk::Button* play_btn = nullptr;
     Gtk::Image* play_image = nullptr;
+    Gtk::Label* guide_label = nullptr;
+    Gtk::DrawingArea* signal_dot = nullptr;  // a SignalDot (channel_list.cpp)
   };
 
   Gtk::ListBoxRow* make_row(const Channel& channel);
