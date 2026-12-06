@@ -75,7 +75,11 @@ class VirtualController {
   /** Production wiring: Jellyfin, Paths::virtual_dir() and the system clock. */
   static Deps default_deps();
 
-  /** Loads every channel file from deps.dir. */
+  /**
+   * Loads every channel file from deps.dir in the background (a year-long
+   * schedule is megabytes of JSON); until then rows read "Loading…" and a
+   * tune waits for it.
+   */
   explicit VirtualController(Deps deps);
   ~VirtualController();
 
@@ -101,6 +105,8 @@ class VirtualController {
   /** Deletes the channel's file and forgets it. */
   void forget(const std::string& vid);
   const VirtualChannel* find(const std::string& vid) const;
+  /** True once the channel files have been read. */
+  bool ready() const { return loaded_; }
 
   void tune(const Channel& channel);
   void untune();
@@ -115,6 +121,7 @@ class VirtualController {
  private:
   enum class Showing { Nothing, Item, Card };
 
+  void on_loaded(std::vector<VirtualChannel> loaded);
   void on_tick();
   void housekeeping(std::int64_t now);
   void refresh_pool(const std::string& vid, bool rebuild_after);
@@ -139,6 +146,8 @@ class VirtualController {
   std::set<std::string> refreshing_;                // pool fetches in flight
   std::set<std::string> rebuild_pending_;
   std::map<std::string, std::int64_t> last_attempt_;  // pool fetch, by vid
+  bool loaded_ = false;                // channel files read
+  std::set<std::string> forgotten_;    // removed before the files were read
 
   // Tuner
   std::optional<Channel> tuned_;

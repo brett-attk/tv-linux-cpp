@@ -114,6 +114,7 @@ TEST_CASE("tuning joins the item airing now at the scheduled offset", "[virtual]
   test::LogCapture logs;
   Harness h;
   VirtualController ctl(h.deps());
+  REQUIRE(test::pump_until([&] { return ctl.ready(); }));  // files read
   ctl.set_auth(auth());
   ctl.create(def(), {item("a1", 1200), item("a2", 1200)});
   ctl.set_channels({row()});
@@ -244,7 +245,7 @@ TEST_CASE("channels persist, refresh their pool and can be rebuilt", "[virtual][
   // A day later the pool is refreshed from Jellyfin once signed in.
   h.now = kT0 + tv::kPoolRefreshInterval + 10;
   VirtualController ctl(h.deps());
-  REQUIRE(ctl.find("v1"));
+  REQUIRE(test::pump_until([&] { return ctl.find("v1") != nullptr; }));  // loaded in the background
   REQUIRE(ctl.find("v1")->pool.size() == 1);
   ctl.set_auth(auth());
   REQUIRE(test::pump_until([&] { return ctl.find("v1")->pool.size() == 2; }));
@@ -334,4 +335,39 @@ TEST_CASE("library changes keep the coming week and replan the rest", "[virtual]
   }
   REQUIRE(a2_after_week);
   REQUIRE(sched.back().end >= h.now + tv::kScheduleRefill);
+}
+
+TEST_CASE("channel files load in the background; a tune waits for them", "[virtual][controller]") {
+  test::LogCapture logs;
+  Harness h;
+  {
+    VirtualController ctl(h.deps());
+    ctl.create(def(), {item("a1", 1200)});
+    REQUIRE(test::pump_until([&] { return tv::bg::in_flight() == 0; }));
+  }
+  h.now = kT0 + 300;
+  VirtualController ctl(h.deps());
+  ctl.set_auth(auth());
+  ctl.set_channels({row()});
+  ctl.tune(row());  // before the files are read
+  REQUIRE(h.plays.empty());
+  REQUIRE(h.lines["row1"].find("Loading") != std::string::npos);
+  REQUIRE(test::pump_until([&] { return !h.plays.empty(); }));
+  REQUIRE(*h.plays[0].options.start == 300.0);
+  REQUIRE(h.lines["row1"].find("Show a1") != std::string::npos);
+  REQUIRE(logs.contains("Loaded 1 virtual channel(s) in"));
+}
+
+TEST_CASE("a channel removed while loading stays removed", "[virtual][controller]") {
+  Harness h;
+  {
+    VirtualController ctl(h.deps());
+    ctl.create(def(), {item("a1", 1200)});
+    REQUIRE(test::pump_until([&] { return tv::bg::in_flight() == 0; }));
+  }
+  VirtualController ctl(h.deps());
+  ctl.forget("v1");
+  REQUIRE_FALSE(ctl.ready());
+  REQUIRE(test::pump_until([&] { return ctl.ready(); }));
+  REQUIRE(ctl.find("v1") == nullptr);
 }

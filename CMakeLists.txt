@@ -72,6 +72,7 @@ add_library(tv_async STATIC
   src/infra/ui_watchdog.cpp
   src/presenter/guide_controller.cpp
   src/presenter/signal_controller.cpp
+  src/presenter/virtual_card.cpp
   src/presenter/virtual_controller.cpp
 )
 target_include_directories(tv_async PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)

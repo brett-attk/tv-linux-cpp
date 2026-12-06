@@ -29,6 +29,8 @@ constexpr std::int64_t kScheduleHorizon = 365 * 24 * 3600;
 constexpr std::int64_t kScheduleRefill = kScheduleHorizon - 24 * 3600;
 /** ...and dropping entries that ended longer ago than this. */
 constexpr std::int64_t kScheduleKeepPast = 24 * 3600;
+/** ...in batches: only once this much more has aged out (keeps erases rare). */
+constexpr std::int64_t kSchedulePruneBatch = 6 * 3600;
 /**
  * When the library changes, the coming week stays as planned (like a printed
  * TV guide) and everything after it is replanned with the new items.
@@ -157,11 +159,16 @@ std::vector<const PoolItem*> play_order(const VirtualChannelDef& def,
 void extend_schedule(VirtualChannel& channel, std::int64_t until, std::int64_t start);
 
 /**
- * Housekeeping for `now`: drops entries that ended over kScheduleKeepPast ago
- * and tops the schedule up to now + kScheduleHorizon once less than
- * kScheduleRefill remains. If the whole schedule is that old (the app was not
- * run for a while), the timeline restarts at `now`, continuing the play order
- * where it left off. Returns true if anything changed (save it).
+ * Housekeeping for `now`: tops the schedule up to now + kScheduleHorizon once
+ * less than kScheduleRefill remains (about daily), and drops entries that
+ * ended over kScheduleKeepPast ago, in kSchedulePruneBatch batches. If the
+ * whole schedule is that old (the app was not run for a while), the timeline
+ * restarts at `now`, continuing the play order where it left off.
+ *
+ * Returns true when the schedule was extended: the change worth saving.
+ * Pruning alone returns false; old entries in the file are harmless, and the
+ * next top-up saves the trimmed schedule. (Saving on every prune rewrote a
+ * multi-megabyte file every half hour per channel.)
  */
 bool update_schedule(VirtualChannel& channel, std::int64_t now);
 

@@ -14,9 +14,11 @@ Licensed under the [MIT License](LICENSE).
 - Left pane: channel list with friendly names; right-click for Favorite / Edit / Remove
 - Channels are listed in two titled groups, **Virtual** (at the top) and **Over the Air**;
   favorites sort first within each group and show a heart icon
-- Settings menu: add a channel or import from an HDHomeRun device lineup
+- Settings menu, grouped by source: virtual channels and Jellyfin sign-in;
+  HDHomeRun import and guide/signal refresh; adding a channel by address
 - Right pane: embedded mpv video
-- Channel Prev / Next, volume, mute, fullscreen
+- Channel Prev / Next, volume, mute, fullscreen; an info icon in the playback
+  bar shows what's on now and next when you hover over it
 - **Virtual channels** from a [Jellyfin](https://jellyfin.org) library: TV-style
   channels that air shows and movies on a schedule (see [Virtual channels](#virtual-channels))
 - **TV Guide** (View → TV Guide, `G`): a grid of what's on now and later on every channel
@@ -111,7 +113,7 @@ app creates the config directory and empty files as needed.
 | **Channel list + favorites** | `~/.config/tv-cpp/channels.json` | Updated when you add, edit, remove, import, or favorite a channel |
 | **App settings** (e.g. OSC on/off) | `~/.config/tv-cpp/settings.json` | Preferences that survive restarts |
 | **Jellyfin sign-in** | `~/.config/tv-cpp/jellyfin.json` | Server address, user and access token (owner-only, mode 600). Your password is never stored |
-| **Virtual channels** | `~/.config/tv-cpp/virtual/<id>.json` | Each channel's choices, the items it may air and its schedule (no credentials) |
+| **Virtual channels** | `~/.config/tv-cpp/virtual/<id>.json` | Each channel's choices, the items it may air and a year of schedule (a few MB; saved about once a day). No credentials |
 | **TV guide cache** | `~/.cache/tv-cpp/guide.json` | HDHomeRun listings, so the guide shows without a download |
 | **Log** | `~/.local/state/tv-cpp/tv-cpp.log` | Rotating app log (5 × 5 MB); see [Logging](#logging-and-bug-reports) |
 
@@ -129,7 +131,8 @@ less ~/.local/state/tv-cpp/tv-cpp.log
 Older versions wrote `error.log` in the same folder; it is no longer
 used and can be deleted.
 
-To relocate storage, set `XDG_CONFIG_HOME` and/or `XDG_STATE_HOME` before launching.
+To relocate storage, set `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` and/or `XDG_STATE_HOME`
+before launching.
 
 ## Controls
 
@@ -140,8 +143,10 @@ To relocate storage, set `XDG_CONFIG_HOME` and/or `XDG_STATE_HOME` before launch
 | About | Settings → About | — |
 | Favorite / Edit / Remove | Right-click channel | — |
 | Import HDHomeRun | Settings → Import from HDHomeRun… | — |
+| Refresh TV guide and signal levels | Settings → Refresh Guide and Signal Data | — |
+| What's playing | Hover the ⓘ icon in the playback bar | — |
 | Previous / next | Prev / Next | Page Up / Page Down |
-| Volume | Vol − / Vol + | `-` / `+` |
+| Volume (level in the buttons' tooltip) | Vol − / Vol + | `-` / `+` |
 | Mute | Mute | `m` |
 | OSC | OSC toggle | — |
 | Fullscreen | Fullscreen | `f` / Esc to exit |
@@ -177,16 +182,21 @@ shows **LIVE**).
    - **Shuffle**: a random mix that stays the same once planned.
 3. Check the preview and click **Create**.
 
+Specials (season 0) and episodes Jellyfin lists without a file are left out.
+Subtitles start off; press `j` to turn them on.
+
 Every program is followed by a short break (5 minutes by default; 0–30 can be
-set) showing a **Coming up next** card over no-signal static. Schedules are planned a year ahead, kept in
-`~/.config/tv-cpp/virtual/`, and topped up daily. About once a day the app
-checks Jellyfin for new or removed episodes; if anything changed, the coming
-week stays as planned and everything after it is replanned. **Rebuild
-Schedule** checks immediately and replans everything after the current
-program. **Edit…** on the channel reopens the wizard.
+set) showing a **Coming up next** card over no-signal static. Schedules are
+planned a year ahead, kept in `~/.config/tv-cpp/virtual/`, and topped up
+daily. About once a day the app checks Jellyfin for new or removed episodes;
+if anything changed, the coming week stays as planned and everything after
+it is replanned. **Rebuild Schedule** checks immediately and replans
+everything after the current program. **Edit…** on the channel reopens the
+wizard.
 
 If the server can't be reached, the channel shows an "Off the air" card
-until it can. Watching never changes your watched state or resume
+until it can; a program that is gone from the library shows "Please stand
+by" until the next one. Watching never changes your watched state or resume
 positions in Jellyfin.
 
 ## Project layout
@@ -195,10 +205,12 @@ positions in Jellyfin.
 src/
   main.cpp              entry (logging setup + GDK_BACKEND)
   app.*                 Gtk::Application
-  presenter/            MainPresenter (MVP coordinator)
+  presenter/            MainPresenter (MVP coordinator); guide, signal and
+                        virtual-channel controllers; the break-card layout
   model/                channels, settings, HDHomeRun and Jellyfin clients,
-                        virtual-channel schedules
-  view/                 gtkmm widgets and dialogs
+                        virtual-channel schedules (no GTK)
+  view/                 gtkmm widgets and dialogs (channel list, TV guide,
+                        Jellyfin sign-in, virtual-channel wizard)
   infra/                paths, logging, mpv player, theme, icons
 data/                   application icon and desktop entry
 tests/                  unit tests (no display required)
@@ -226,6 +238,9 @@ for thresholds and override env vars. This is **not** part of normal `ctest`.
 | Black video / no picture | Launch with `./run.sh` (forces X11). Plain Wayland without X11 embedding will not work |
 | Import / network errors | Details are written to `~/.local/state/tv-cpp/tv-cpp.log`; rerun with `TV_CPP_LOG=debug,net=trace` for request-level detail |
 | Playback problems | Rerun with `TV_CPP_LOG=debug,libmpv=debug` to capture mpv's own output |
+| Virtual channel shows "Sign in to Jellyfin" | **Settings → Jellyfin Server…**; the saved sign-in was rejected or removed |
+| Virtual channel shows "Off the air" or the wrong program | Rerun with `TV_CPP_LOG=info,virtual=debug,jellyfin=debug`; the log shows what was scheduled, when it was tuned and any drift corrections |
+| Wizard lists are empty or wrong | Same log settings; each Jellyfin listing is logged with its size and time |
 
 ```bash
 # View the log
@@ -252,7 +267,7 @@ TV_CPP_LOG=info,libmpv=debug,net=trace ./run.sh
 ```
 
 Levels: `trace`, `debug`, `info`, `warn`, `error`, `critical`, `off`.
-Components: `app`, `ui`, `presenter`, `mpv` (our player wrapper), `libmpv`
+Components: `app`, `ui` (including TV Guide timings), `presenter`, `mpv` (our player wrapper), `libmpv`
 (mpv's own messages), `hdhr`, `jellyfin`, `virtual` (virtual channels and
 their schedules), `net` (HTTP; `trace` adds curl's headers),
 `store`, `settings`, `theme`, `perf`, `gtk` (GLib/GTK warnings).

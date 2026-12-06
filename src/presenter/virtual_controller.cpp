@@ -2,9 +2,9 @@
 
 #include "infra/log.hpp"
 #include "infra/paths.hpp"
+#include "presenter/virtual_card.hpp"
 
 #include <algorithm>
-#include <cctype>
 #include <cmath>
 #include <ctime>
 
@@ -14,38 +14,6 @@ namespace tv {
 namespace {
 
 std::int64_t system_clock() { return static_cast<std::int64_t>(std::time(nullptr)); }
-
-/** Text that is safe inside an ASS card. */
-std::string esc(const std::string& text) {
-  std::string out;
-  for (const char c : text) {
-    if (c == '{') {
-      out.push_back('(');
-    } else if (c == '}') {
-      out.push_back(')');
-    } else if (c == '\\') {
-      out.push_back('/');
-    } else if (c == '\n' || c == '\r') {
-      out.push_back(' ');
-    } else {
-      out.push_back(c);
-    }
-  }
-  return out;
-}
-
-std::string upper(std::string text) {
-  for (char& c : text) {
-    c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
-  }
-  return text;
-}
-
-std::string mm_ss(std::int64_t seconds) {
-  seconds = std::max<std::int64_t>(0, seconds);
-  const auto s = seconds % 60;
-  return std::to_string(seconds / 60) + (s < 10 ? ":0" : ":") + std::to_string(s);
-}
 
 constexpr const char* kComingUp = "Coming up next";
 
@@ -77,20 +45,21 @@ VirtualController::VirtualController(Deps deps) : deps_(std::move(deps)) {
   if (!deps_.clock) {
     deps_.clock = system_clock;
   }
-  if (!deps_.dir.empty()) {
-    for (auto& ch : load_virtual_channels(deps_.dir)) {
-      const auto vid = ch.def.vid;
-      channels_.emplace(vid, std::move(ch));
-    }
-    if (!channels_.empty()) {
-      TV_LOG_INFO(log::kVirtual, "Loaded {} virtual channel(s)", channels_.size());
-    }
-  }
-  const auto now = deps_.clock();
-  for (auto& [vid, ch] : channels_) {
-    if (update_schedule(ch, now)) {
-      save(vid);
-    }
+  if (deps_.dir.empty()) {
+    loaded_ = true;
+  } else {
+    bg::run("virtual-load", [life = life_, dir = deps_.dir, this] {
+      const auto started = std::chrono::steady_clock::now();
+      auto loaded = load_virtual_channels(dir);
+      const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                          std::chrono::steady_clock::now() - started)
+                          .count();
+      if (!loaded.empty()) {
+        TV_LOG_INFO(log::kVirtual, "Loaded {} virtual channel(s) in {} ms", loaded.size(),
+                    static_cast<long long>(ms));
+      }
+      bg::post(life, [this, loaded = std::move(loaded)]() mutable { on_loaded(std::move(loaded)); });
+    });
   }
   tick_ = Glib::signal_timeout().connect(
       [this] {
@@ -98,6 +67,27 @@ VirtualController::VirtualController(Deps deps) : deps_(std::move(deps)) {
         return true;
       },
       static_cast<unsigned int>(deps_.tick.count()));
+}
+
+void VirtualController::on_loaded(std::vector<VirtualChannel> loaded) {
+  loaded_ = true;
+  const auto now = deps_.clock();
+  for (auto& ch : loaded) {
+    const auto vid = ch.def.vid;
+    if (forgotten_.count(vid) || channels_.count(vid)) {
+      continue;  // removed, or created/edited, while the files were read
+    }
+    auto& placed = channels_.emplace(vid, std::move(ch)).first->second;
+    if (update_schedule(placed, now)) {
+      save(vid);
+    }
+  }
+  forgotten_.clear();
+  housekeeping(now);
+  apply();
+  if (tuned_) {
+    play_now();
+  }
 }
 
 VirtualController::~VirtualController() {
@@ -112,6 +102,11 @@ VirtualController::~VirtualController() {
 void VirtualController::set_auth(JellyfinAuth auth) {
   const bool was_signed_in = auth_.signed_in();
   auth_ = std::move(auth);
+  if (was_signed_in != auth_.signed_in()) {
+    TV_LOG_INFO(log::kVirtual, "Jellyfin {}; virtual channels {}",
+                auth_.signed_in() ? "signed in" : "signed out",
+                auth_.signed_in() ? "can play" : "show a sign-in card");
+  }
   last_attempt_.clear();
   housekeeping(deps_.clock());
   if (tuned_ && (!was_signed_in || !auth_.signed_in() || showing_ == Showing::Card)) {
@@ -193,6 +188,9 @@ void VirtualController::forget(const std::string& vid) {
   }
   channels_.erase(vid);
   rows_.erase(vid);
+  if (!loaded_) {
+    forgotten_.insert(vid);
+  }
   if (!deps_.dir.empty()) {
     remove_virtual_channel(vid, deps_.dir);
   }
@@ -222,6 +220,9 @@ void VirtualController::on_tick() {
 }
 
 void VirtualController::housekeeping(std::int64_t now) {
+  if (!loaded_) {
+    return;
+  }
   for (auto& [vid, ch] : channels_) {
     if (update_schedule(ch, now)) {
       save(vid);
@@ -334,9 +335,17 @@ void VirtualController::save(const std::string& vid) {
   if (it == channels_.end()) {
     return;
   }
+  // The copy (a few ms for a year of entries) is the only UI-thread cost;
+  // saves happen about once a day per channel (see update_schedule).
   bg::run("virtual-save", [dir = deps_.dir, snapshot = it->second] {
     try {
+      const auto started = std::chrono::steady_clock::now();
       save_virtual_channel(snapshot, dir);
+      TV_LOG_DEBUG(log::kVirtual, "Saved '{}' ({} schedule entries) in {} ms",
+                   snapshot.def.name, snapshot.schedule.size(),
+                   static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                              std::chrono::steady_clock::now() - started)
+                                              .count()));
     } catch (const std::exception& exc) {
       TV_LOG_ERROR(log::kVirtual, "Could not save virtual channel '{}': {}", snapshot.def.name,
                    log::describe(exc));
@@ -349,6 +358,10 @@ void VirtualController::apply() {
   if (deps_.show_channel) {
     for (const auto& [vid, row] : rows_) {
       const auto* ch = find(vid);
+      if (!ch && !loaded_) {
+        deps_.show_channel(row, "Loading schedule\xe2\x80\xa6", "");
+        continue;
+      }
       if (!ch) {
         deps_.show_channel(row, "Schedule missing \xe2\x80\x94 use Edit\xe2\x80\xa6",
                            "This virtual channel's schedule file is missing.");
@@ -380,6 +393,10 @@ void VirtualController::tune(const Channel& channel) {
   tuned_ = channel;
   tuned_vid_ = virtual_id(channel);
   TV_LOG_INFO(log::kVirtual, "Tuned to virtual channel '{}'", channel.name);
+  if (!loaded_) {
+    TV_LOG_DEBUG(log::kVirtual, "Waiting for the channel files before playing");
+    return;  // on_loaded() plays it
+  }
   play_now();
 }
 
@@ -387,6 +404,7 @@ void VirtualController::untune() {
   if (!tuned_) {
     return;
   }
+  TV_LOG_DEBUG(log::kVirtual, "Untuned virtual channel '{}'", tuned_->name);
   tuned_.reset();
   tuned_vid_.clear();
   showing_ = Showing::Nothing;
@@ -470,6 +488,12 @@ void VirtualController::schedule_boundary(std::int64_t at) {
 
 void VirtualController::show_card(const std::string& headline, const std::string& detail,
                                   bool countdown) {
+  if (countdown) {
+    TV_LOG_DEBUG(log::kVirtual, "Break until {}", format_clock(entry_end_));
+  } else if (showing_ != Showing::Card || headline != card_headline_ || detail != card_detail_) {
+    TV_LOG_INFO(log::kVirtual, "Showing '{}' card{}{}", headline, detail.empty() ? "" : ": ",
+                detail);
+  }
   showing_ = Showing::Card;
   item_id_.clear();
   card_headline_ = headline;
@@ -496,72 +520,25 @@ void VirtualController::update_card() {
   gen_ = deps_.show_card(card_text());
 }
 
-namespace {
-
-// Card layout, in the 1280x720 overlay space: a dark, see-through panel over
-// the snow, with the channel name and countdown in its footer.
-constexpr int kPanelLeft = 190, kPanelRight = 1090, kPanelTop = 190, kPanelBottom = 490;
-constexpr int kPanelRadius = 18;
-
-std::string panel_shape() {
-  const int l = kPanelLeft, r = kPanelRight, t = kPanelTop, b = kPanelBottom;
-  const int k = kPanelRadius;
-  auto n = [](int v) { return std::to_string(v); };
-  // A rounded rectangle; the corners are quadratic-ish bezier curves.
-  return "m " + n(l + k) + " " + n(t) + " l " + n(r - k) + " " + n(t) + " b " + n(r) + " " +
-         n(t) + " " + n(r) + " " + n(t) + " " + n(r) + " " + n(t + k) + " l " + n(r) + " " +
-         n(b - k) + " b " + n(r) + " " + n(b) + " " + n(r) + " " + n(b) + " " + n(r - k) + " " +
-         n(b) + " l " + n(l + k) + " " + n(b) + " b " + n(l) + " " + n(b) + " " + n(l) + " " +
-         n(b) + " " + n(l) + " " + n(b - k) + " l " + n(l) + " " + n(t + k) + " b " + n(l) +
-         " " + n(t) + " " + n(l) + " " + n(t) + " " + n(l + k) + " " + n(t);
-}
-
-/** Title size that keeps long titles inside the panel. */
-int title_size(const std::string& title) {
-  constexpr std::size_t kFits = 26;  // characters that fit at full size
-  const std::size_t len = std::max<std::size_t>(title.size(), 1);
-  if (len <= kFits) {
-    return 56;
-  }
-  return std::max(30, static_cast<int>(56 * kFits / len));
-}
-
-}  // namespace
-
 std::string VirtualController::card_text() const {
-  const auto now = deps_.clock();
-  // Panel: black at ~75% opacity (alpha &H40&), with a faint light edge.
-  std::string text = "{\\an7\\pos(0,0)\\p1\\bord1.5\\shad0\\1c&H101010&\\1a&H40&"
-                     "\\3c&HFFFFFF&\\3a&HC0&}" +
-                     panel_shape() + "{\\p0}";
-  text += "\n{\\an5\\pos(640,322)\\bord0\\shad0\\q2\\fs30\\1c&HBBBBBB&}" +
-          esc(upper(card_headline_));
-  const ScheduleEntry* next = nullptr;
+  CardInfo card;
+  card.headline = card_headline_;
+  card.detail = card_detail_;
   if (countdown_) {
     if (const auto it = channels_.find(tuned_vid_); it != channels_.end()) {
-      next = next_item(it->second.schedule, entry_at(it->second.schedule, entry_start_));
+      const auto& sched = it->second.schedule;
+      if (const auto* next = next_item(sched, entry_at(sched, entry_start_))) {
+        card.next = CardInfo::Next{next->title, next->episode_title, next->start};
+      }
+    }
+    if (entry_end_ > 0) {
+      card.remaining = entry_end_ - deps_.clock();
     }
   }
-  if (next) {
-    text += "\\N{\\fs" + std::to_string(title_size(next->title)) + "\\b1\\1c&HFFFFFF&}" +
-            esc(next->title) + "{\\b0}";
-    if (!next->episode_title.empty()) {
-      text += "\\N{\\fs34}" + esc(next->episode_title);
-    }
-    text += "\\N{\\fs28\\1c&HBBBBBB&}at " + format_clock(next->start);
-  } else if (!card_detail_.empty()) {
-    text += "\\N{\\fs34\\1c&HFFFFFF&}" + esc(card_detail_);
-  }
-  const std::string footer_y = std::to_string(kPanelBottom - 22);
   if (tuned_) {
-    text += "\n{\\an1\\pos(" + std::to_string(kPanelLeft + 30) + "," + footer_y +
-            ")\\bord0\\shad0\\fs24\\1c&HA0A0A0&}" + esc(tuned_->name);
+    card.channel_name = tuned_->name;
   }
-  if (countdown_ && entry_end_ > 0) {
-    text += "\n{\\an3\\pos(" + std::to_string(kPanelRight - 30) + "," + footer_y +
-            ")\\bord0\\shad0\\fs24\\1c&HA0A0A0&}" + mm_ss(entry_end_ - now);
-  }
-  return text;
+  return render_card(card);
 }
 
 void VirtualController::on_media_event(const MediaEvent& event) {

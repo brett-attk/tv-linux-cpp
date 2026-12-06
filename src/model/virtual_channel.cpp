@@ -485,20 +485,21 @@ void extend_schedule(VirtualChannel& ch, std::int64_t until, std::int64_t start)
 }
 
 bool update_schedule(VirtualChannel& ch, std::int64_t now) {
-  bool changed = false;
   const auto keep_from = now - kScheduleKeepPast;
-  const auto first_kept = std::find_if(ch.schedule.begin(), ch.schedule.end(),
-                                       [&](const ScheduleEntry& e) { return e.end >= keep_from; });
-  if (first_kept != ch.schedule.begin()) {
+  if (!ch.schedule.empty() && ch.schedule.front().end < keep_from - kSchedulePruneBatch) {
+    // Entries are in time order with ascending ends: binary search.
+    const auto first_kept =
+        std::lower_bound(ch.schedule.begin(), ch.schedule.end(), keep_from,
+                         [](const ScheduleEntry& e, std::int64_t t) { return e.end < t; });
     ch.schedule.erase(ch.schedule.begin(), first_kept);
-    changed = true;
   }
+  bool extended = false;
   if (ch.schedule.empty() || ch.schedule.back().end < now + kScheduleRefill) {
     const auto before = ch.schedule.size();
     extend_schedule(ch, now + kScheduleHorizon, now);
-    changed = changed || ch.schedule.size() != before;
+    extended = ch.schedule.size() != before;
   }
-  return changed;
+  return extended;
 }
 
 void truncate_schedule(VirtualChannel& ch, std::int64_t now) {
@@ -582,17 +583,23 @@ NowNext virtual_now_next(const std::vector<ScheduleEntry>& schedule, std::int64_
   return info;
 }
 
+namespace {
+
+/** First entry still running at `from` (entries are in time order). */
+std::vector<ScheduleEntry>::const_iterator first_overlapping(
+    const std::vector<ScheduleEntry>& schedule, std::int64_t from) {
+  return std::upper_bound(schedule.begin(), schedule.end(), from,
+                          [](std::int64_t t, const ScheduleEntry& e) { return t < e.end; });
+}
+
+}  // namespace
+
 std::vector<GuideProgram> virtual_programs(const std::vector<ScheduleEntry>& schedule,
                                            std::int64_t from, std::int64_t to) {
   std::vector<GuideProgram> out;
-  for (const auto& entry : schedule) {
-    if (entry.end <= from) {
-      continue;
-    }
-    if (entry.start >= to) {
-      break;
-    }
-    out.push_back(to_program(entry));
+  for (auto it = first_overlapping(schedule, from); it != schedule.end() && it->start < to;
+       ++it) {
+    out.push_back(to_program(*it));
   }
   return out;
 }
@@ -631,15 +638,10 @@ NowNext virtual_now_next(const VirtualChannel& ch, std::int64_t now) {
 std::vector<GuideProgram> virtual_programs(const VirtualChannel& ch, std::int64_t from,
                                            std::int64_t to) {
   std::vector<GuideProgram> out;
-  for (const auto& entry : ch.schedule) {
-    if (entry.end <= from) {
-      continue;
-    }
-    if (entry.start >= to) {
-      break;
-    }
-    out.push_back(to_program(entry));
-    fill_synopsis(ch, out.back(), entry.item_id);
+  for (auto it = first_overlapping(ch.schedule, from);
+       it != ch.schedule.end() && it->start < to; ++it) {
+    out.push_back(to_program(*it));
+    fill_synopsis(ch, out.back(), it->item_id);
   }
   return out;
 }

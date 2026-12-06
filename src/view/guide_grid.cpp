@@ -2,7 +2,10 @@
 
 #include "view/glyphs.hpp"
 
+#include "infra/log.hpp"
+
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <ctime>
 
@@ -140,7 +143,17 @@ GuideGridWindow::GuideGridWindow(Gtk::Window& parent, Listings listings, Tune tu
 GuideGridWindow::~GuideGridWindow() { tick_.disconnect(); }
 
 void GuideGridWindow::refresh() {
+  const auto started = std::chrono::steady_clock::now();
   rows_ = listings_ ? listings_(start_, start_ + kSpan) : std::vector<GuideRow>{};
+  const auto us = std::chrono::duration_cast<std::chrono::microseconds>(
+                      std::chrono::steady_clock::now() - started)
+                      .count();
+  std::size_t program_count = 0;
+  for (const auto& r : rows_) {
+    program_count += r.programs.size();
+  }
+  TV_LOG_DEBUG(log::kUi, "TV Guide: {} channel(s), {} program(s) from {} in {} us", rows_.size(),
+               program_count, format_clock(start_), static_cast<long long>(us));
   if (sel_row_ >= static_cast<int>(rows_.size())) {
     sel_row_ = rows_.empty() ? -1 : static_cast<int>(rows_.size()) - 1;
   }
@@ -605,6 +618,7 @@ void GuideGridWindow::activate(int row, int program) {
       return;  // not on yet (or over): details only
     }
   }
+  TV_LOG_INFO(log::kUi, "TV Guide: tuning to '{}'", r.name);
   tune_(r.channel_id);
 }
 

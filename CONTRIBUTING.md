@@ -14,10 +14,25 @@ ctest --test-dir build --output-on-failure
 
 ## Code layout
 
-- **Model** (`src/model/`): persistence, HDHomeRun client — no GTK
+- **Model** (`src/model/`, library `tv_core`): persistence, HDHomeRun and
+  Jellyfin clients, virtual-channel scheduling — no GTK, fully unit-tested
+- **Controllers** (`src/presenter/*_controller.*`, `virtual_card.*`, library
+  `tv_async`): timers and background work on GLib (guide, signal, virtual
+  channels); no widgets, testable with fakes through their `Deps` struct
 - **View** (`src/view/`): gtkmm widgets; emit callbacks only
-- **Presenter** (`src/presenter/`): wires store, UI, and player
-- **Infra** (`src/infra/`): paths, logging (`log.hpp`), libmpv wrapper, icons, theme
+- **Presenter** (`src/presenter/main_presenter.*`): wires store, UI, controllers and player
+- **Infra** (`src/infra/`): paths, logging (`log.hpp`), libmpv wrapper (`tv_player`),
+  background work (`background.hpp`), icons, theme
+
+### The UI thread
+
+Never block the GTK main loop: network requests, file reads/writes of any
+size and other slow work go through `bg::run()`, with the result handed back
+by `bg::post(life, ...)` (it is dropped if the owner is gone). The UI
+watchdog logs `UI thread unresponsive for N ms` when this is broken.
+Examples: virtual channel files load and save in the background, and a
+schedule is saved only when it is extended (about daily), not on every
+change.
 
 Prefer matching existing style: C++17, focused changes, no drive-by refactors.
 
@@ -56,8 +71,10 @@ promoting lines to `info`.
 ## Tests
 
 Add or extend headless tests under `tests/` for model/infra behavior
-(URL normalization, channel store, settings). UI and mpv do not need unit tests
-for routine changes.
+(URL normalization, channel store, settings, schedules) and for controllers
+(with a fake clock and fake player through `Deps`). UI and mpv do not need
+unit tests for routine changes; `test_player.cpp` covers mpv against a hidden
+X11 window when a display is available.
 
 ## Static analysis
 

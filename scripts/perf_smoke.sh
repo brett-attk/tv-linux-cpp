@@ -27,6 +27,8 @@ cleanup() {
     kill "$TV_PID" 2>/dev/null || true
   fi
   if [[ -n "${XVFB_PID:-}" ]] && kill -0 "$XVFB_PID" 2>/dev/null; then
+    # xvfb-run does not stop its Xvfb when killed itself: stop its children too.
+    pkill -TERM -P "$XVFB_PID" 2>/dev/null || true
     kill "$XVFB_PID" 2>/dev/null || true
     wait "$XVFB_PID" 2>/dev/null || true
   fi
@@ -206,6 +208,7 @@ if [[ -n "${TV_PID:-}" ]] && kill -0 "$TV_PID" 2>/dev/null; then
   TV_PID=""
 fi
 if [[ -n "${XVFB_PID:-}" ]] && kill -0 "$XVFB_PID" 2>/dev/null; then
+  pkill -TERM -P "$XVFB_PID" 2>/dev/null || true  # its Xvfb (see cleanup)
   kill "$XVFB_PID" 2>/dev/null || true
   wait "$XVFB_PID" 2>/dev/null || true
   XVFB_PID=""

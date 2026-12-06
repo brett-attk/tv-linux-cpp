@@ -2,6 +2,7 @@
 
 #include "infra/log.hpp"
 
+#include <chrono>
 #include <algorithm>
 #include <cctype>
 #include <ctime>
@@ -405,6 +406,7 @@ void VirtualWizard::load_choices() {
   bg::run("jf-browse", [life = life_, auth = auth_, k, this] {
     std::vector<Choice> out;
     std::string error;
+    const auto started = std::chrono::steady_clock::now();
     try {
       const JellyfinClient client(auth);
       switch (k) {
@@ -437,6 +439,12 @@ void VirtualWizard::load_choices() {
     } catch (const std::exception& exc) {
       error = exc.what();
       TV_LOG_WARN(log::kJellyfin, "Could not list {}: {}", kind_noun(k), error);
+    }
+    if (error.empty()) {
+      TV_LOG_DEBUG(log::kJellyfin, "Listed {} {} in {} ms", out.size(), kind_noun(k),
+                   static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                              std::chrono::steady_clock::now() - started)
+                                              .count()));
     }
     bg::post(life, [this, k, out = std::move(out), error]() mutable {
       on_choices(k, std::move(out), error);
@@ -590,14 +598,17 @@ void VirtualWizard::build_preview() {
     preview_list_.remove(*child);  // managed rows are freed by GTK
   }
   preview_summary_.set_text("Looking up episodes and runtimes in Jellyfin\xe2\x80\xa6");
+  TV_LOG_DEBUG(log::kVirtual, "Building the preview of '{}' from {} source(s)", def.name,
+               def.sources.size());
   bg::run("jf-pool", [life = life_, auth = auth_, def, request, this] {
     std::optional<std::vector<PoolItem>> pool;
     std::string error;
     try {
       const JellyfinClient client(auth);
-      pool = build_pool(def, client);
+      pool = build_pool(def, client);  // logs the item count
     } catch (const std::exception& exc) {
       error = exc.what();
+      TV_LOG_WARN(log::kVirtual, "Could not build the preview of '{}': {}", def.name, error);
     }
     bg::post(life, [this, request, pool = std::move(pool), error]() mutable {
       on_preview(request, std::move(pool), error);

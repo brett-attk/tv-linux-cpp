@@ -203,6 +203,19 @@ TEST_CASE("update_schedule prunes, refills and restarts after a long gap", "[vir
   REQUIRE(tv::update_schedule(ch, much_later));
   REQUIRE(ch.schedule.front().start == much_later - (much_later % 1800));
   REQUIRE(ch.schedule.front().item_id != last);
+  // Pruning alone is not a change to save; old entries go in batches.
+  {
+    auto steady = channel(PlayOrder::Sequential, big_pool(5));
+    tv::update_schedule(steady, kT0);
+    int saves = 0;
+    for (std::int64_t t = kT0; t < kT0 + 3 * 86400; t += 30) {  // the 30 s tick, 3 days
+      saves += tv::update_schedule(steady, t) ? 1 : 0;
+      REQUIRE(steady.schedule.front().end >=
+              t - tv::kScheduleKeepPast - tv::kSchedulePruneBatch - 7200);
+    }
+    REQUIRE(saves <= 4);  // about once a day (the top-up)
+    REQUIRE(steady.schedule.front().end < kT0 + 3 * 86400 - tv::kScheduleKeepPast);
+  }
   // Empty pool: nothing scheduled, nothing crashes.
   auto empty = channel(PlayOrder::Shuffle, {});
   REQUIRE_FALSE(tv::update_schedule(empty, kT0));
