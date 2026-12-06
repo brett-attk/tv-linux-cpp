@@ -1,5 +1,7 @@
 #pragma once
 
+#include "infra/play_options.hpp"
+
 #include <atomic>
 #include <condition_variable>
 #include <functional>
@@ -16,6 +18,9 @@ namespace tv {
 class MpvPlayer {
  public:
   using FullscreenHandler = std::function<void(bool)>;
+  /** Runs on mpv's event thread; post to the UI thread before touching it. */
+  using MediaHandler = std::function<void(const MediaEvent&)>;
+  using PositionHandler = std::function<void(std::optional<double>)>;
 
   explicit MpvPlayer(bool osc_enabled = true);
   ~MpvPlayer();
@@ -29,8 +34,22 @@ class MpvPlayer {
   }
 
   void attach(int64_t wid);
-  void play(const std::string& url);
+  /** Returns the media generation reported back in MediaEvents. */
+  int play(const std::string& url, const PlayOptions& options = {});
+  /**
+   * Shows `ass_text` (ASS override tags allowed; see card_escape) centered on
+   * black, as a live "media" (nothing to pause or seek). If a card is already
+   * showing only the text changes and the generation stays the same.
+   */
+  int show_card(const std::string& ass_text);
   void stop();
+  /** Jumps to `seconds` into the current file (used to stay on schedule). */
+  void seek_to(double seconds);
+  /** Reads time-pos on the worker thread; `done` runs there (nullopt if none). */
+  void query_position(PositionHandler done);
+  void set_media_handler(MediaHandler handler);
+  /** Makes text safe inside an ASS card: braces and backslashes neutralised. */
+  static std::string card_escape(const std::string& text);
 
   void set_volume(int volume);
   int volume_up(int step = 5);
@@ -60,6 +79,8 @@ class MpvPlayer {
   void run_worker();
   void submit(Job job);
   void apply_media(int gen);
+  void apply_live(mpv_handle* player, bool live);
+  void emit_media(MediaEvent::Kind kind, std::string message = {});
   void apply_audio_state();
   void apply_osc();
   void apply_fullscreen(bool enabled);
@@ -68,6 +89,7 @@ class MpvPlayer {
 
   mpv_handle* player_ = nullptr;
   FullscreenHandler on_fullscreen_;
+  MediaHandler on_media_;
   // Written on the UI thread, read on the worker and event threads.
   std::atomic<int> volume_{80};
   std::atomic<bool> muted_{false};
@@ -76,7 +98,14 @@ class MpvPlayer {
 
   mutable std::mutex lock_;
   std::optional<std::string> media_url_;
+  PlayOptions media_options_;
+  std::optional<std::string> card_text_;  // set while a card is the media
   int media_gen_ = 0;
+  // Worker thread only: what mpv currently has loaded.
+  bool card_loaded_ = false;
+  bool live_applied_ = false;
+  // Read by the event thread to enforce live mode.
+  std::atomic<bool> live_{false};
 
   std::mutex jobs_mutex_;
   std::condition_variable jobs_cv_;

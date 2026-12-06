@@ -34,6 +34,14 @@ fs::path Paths::guide_cache_file() {
   return cache_dir() / "guide.json";
 }
 
+fs::path Paths::jellyfin_file() {
+  return config_dir() / "jellyfin.json";
+}
+
+fs::path Paths::virtual_dir() {
+  return config_dir() / "virtual";
+}
+
 fs::path Paths::channels_file() {
   return config_dir() / "channels.json";
 }

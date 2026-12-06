@@ -225,6 +225,29 @@ TEST_CASE("favorite persists and sorts first", "[store]") {
   fs::remove_all(tmp);
 }
 
+TEST_CASE("virtual channels are grouped at the top", "[store]") {
+  const auto tmp = fs::temp_directory_path() / "tv-cpp-test-virtual-order";
+  fs::remove_all(tmp);
+  fs::create_directories(tmp);
+  tv::ChannelStore store(tmp / "channels.json");
+  auto a = store.add("A", "http://example/a");
+  auto v1 = store.add("V1", tv::virtual_url("v1"));
+  auto b = store.add("B", "http://example/b");
+  auto v2 = store.add("V2", tv::virtual_url("v2"));
+  store.set_favorite(b.id, true);
+  store.set_favorite(v2.id, true);
+
+  std::vector<std::string> names;
+  for (const auto& c : store.list()) {
+    names.push_back(c.name);
+  }
+  // Virtual first (favorite first), then the rest (favorite first).
+  REQUIRE(names == std::vector<std::string>{"V2", "V1", "B", "A"});
+  REQUIRE(store.neighbor(v1.id, 1)->id == b.id);   // Next crosses into the rest
+  REQUIRE(store.neighbor(v2.id, -1)->id == a.id);  // and wraps around
+  fs::remove_all(tmp);
+}
+
 TEST_CASE("add surfaces error via try_store_write and rolls back", "[store]") {
   const auto tmp = fs::temp_directory_path() / "tv-cpp-test-add-fail";
   fs::remove_all(tmp);

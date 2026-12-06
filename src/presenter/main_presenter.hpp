@@ -7,6 +7,7 @@
 #include "model/settings.hpp"
 #include "presenter/guide_controller.hpp"
 #include "presenter/signal_controller.hpp"
+#include "presenter/virtual_controller.hpp"
 
 #include <memory>
 #include <optional>
@@ -18,6 +19,7 @@
 namespace tv {
 
 class MainWindow;
+class GuideGridWindow;
 
 class MainPresenter {
  public:
@@ -34,6 +36,14 @@ class MainPresenter {
   void edit_channel();
   void toggle_favorite();
   void remove_channel();
+  /** Context menu → Rebuild Schedule (virtual channels). */
+  void rebuild_schedule();
+  /** Settings → Jellyfin Server…: sign in or out. */
+  void jellyfin_server();
+  /** Settings → New Virtual Channel… */
+  void new_virtual_channel();
+  /** View → TV Guide (G). */
+  void show_guide();
   void show_about_dialog();
   void volume_up();
   void volume_down();
@@ -45,6 +55,11 @@ class MainPresenter {
   void on_video_realize();
   void reload_list(const std::optional<std::string>& select_id = std::nullopt);
   std::optional<Channel> selected_channel() const;
+  /** Asks the user to sign in if needed; true once signed in. */
+  bool ensure_jellyfin();
+  void edit_virtual_channel(const Channel& channel);
+  /** The channels that are not virtual (for the HDHomeRun guide and signal). */
+  std::vector<Channel> stream_channels() const;
   void play_channel(const Channel& channel);
   void on_mute_key();
   void set_ui_fullscreen(bool enabled);
@@ -64,9 +79,13 @@ class MainPresenter {
   std::optional<Channel> current_;
   bool ui_fullscreen_ = false;
   bool player_ready_ = false;
+  bg::LifetimePtr life_ = bg::Lifetime::create();
   // Last member: destroyed first, while the views it updates still exist.
   std::unique_ptr<GuideController> guide_;
   std::unique_ptr<SignalController> signal_;
+  std::unique_ptr<VirtualController> virtual_;
+  // Declared last: destroyed first, while the controllers it reads still exist.
+  std::unique_ptr<GuideGridWindow> guide_window_;
 };
 
 }  // namespace tv

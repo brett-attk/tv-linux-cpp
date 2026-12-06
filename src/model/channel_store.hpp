@@ -20,6 +20,7 @@ class ChannelStore {
   void load();
   virtual void save();
 
+  /** Display order: virtual channels, then the rest; favorites first in each. */
   std::vector<Channel> list() const;
   std::optional<Channel> get(const std::string& channel_id) const;
   int index_of(const std::string& channel_id) const;

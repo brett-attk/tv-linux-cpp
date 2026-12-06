@@ -88,14 +88,19 @@ bool ends_with(const std::string& value, const std::string& suffix) {
          value.compare(value.size() - suffix.size(), suffix.size(), suffix) == 0;
 }
 
+struct Body {
+  std::string text;
+  size_t max_bytes = kHdhrMaxResponseBytes;
+};
+
 size_t curl_write(char* ptr, size_t size, size_t nmemb, void* userdata) {
-  auto* out = static_cast<std::string*>(userdata);
+  auto* out = static_cast<Body*>(userdata);
   const size_t total = size * nmemb;
-  if (out->size() + total > kHdhrMaxResponseBytes + 1) {
-    out->append(ptr, std::min(total, kHdhrMaxResponseBytes + 1 - out->size()));
+  if (out->text.size() + total > out->max_bytes + 1) {
+    out->text.append(ptr, std::min(total, out->max_bytes + 1 - out->text.size()));
     return 0;  // abort
   }
-  out->append(ptr, total);
+  out->text.append(ptr, total);
   return total;
 }
 
@@ -186,10 +191,23 @@ JsonGetter default_getter() {
 }  // namespace
 
 HdhrError::HdhrError(std::string message, bool connectivity,
-                     std::optional<std::string> url)
+                     std::optional<std::string> url, int http_status)
     : std::runtime_error(std::move(message)),
       connectivity_(connectivity),
-      url_(std::move(url)) {}
+      url_(std::move(url)),
+      http_status_(http_status) {}
+
+const HttpService& hdhr_http_service() {
+  static const HttpService service{
+      "HDHomeRun",
+      "the HDHomeRun",
+      "the HDHomeRun device",
+      "Is the device powered on?",
+      "Check the device address.",
+      "The device may be busy or scanning channels.",
+  };
+  return service;
+}
 
 bool HdhrChannel::has_drm() const {
   for (const auto& tag : tags) {
@@ -268,20 +286,31 @@ std::string validate_fetch_url(const std::string& url,
 }
 
 nlohmann::json http_get_json(const std::string& url, double timeout) {
+  HttpRequest request;
+  request.url = url;
+  request.timeout = timeout;
+  return http_request_json(request);
+}
+
+nlohmann::json http_request_json(const HttpRequest& request) {
+  const HttpService& svc = request.service ? *request.service : hdhr_http_service();
+  const std::string& url = request.url;
+  const std::string& method = request.method;
   const std::string safe_url = validate_fetch_url(url);
   std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> curl(curl_easy_init(),
                                                            &curl_easy_cleanup);
   if (!curl) {
     throw HdhrError("Could not initialize HTTP client.", true, url);
   }
-  std::string body;
+  Body body;
+  body.max_bytes = request.max_bytes;
   long http_code = 0;
   curl_easy_setopt(curl.get(), CURLOPT_URL, safe_url.c_str());
   curl_easy_setopt(curl.get(), CURLOPT_ACCEPT_ENCODING, "");
   curl_easy_setopt(curl.get(), CURLOPT_USERAGENT, "tv-cpp/1.0");
   // curl_easy_setopt is variadic: the value must be exactly a long. (Passing
   // the double directly left the timeouts unset, so requests could hang.)
-  const long timeout_ms = std::max(1L, static_cast<long>(timeout * 1000.0));
+  const long timeout_ms = std::max(1L, static_cast<long>(request.timeout * 1000.0));
   curl_easy_setopt(curl.get(), CURLOPT_TIMEOUT_MS, timeout_ms);
   curl_easy_setopt(curl.get(), CURLOPT_CONNECTTIMEOUT_MS, timeout_ms);
   curl_easy_setopt(curl.get(), CURLOPT_FOLLOWLOCATION, 0L);
@@ -303,77 +332,91 @@ nlohmann::json http_get_json(const std::string& url, double timeout) {
   std::unique_ptr<curl_slist, decltype(&curl_slist_free_all)> headers(
       curl_slist_append(nullptr, "Accept: application/json"),
       &curl_slist_free_all);
+  for (const auto& header : request.headers) {
+    headers.reset(curl_slist_append(headers.release(), header.c_str()));
+  }
+  if (method == "POST") {
+    headers.reset(
+        curl_slist_append(headers.release(), "Content-Type: application/json"));
+    const std::string& payload = request.body ? *request.body : std::string();
+    curl_easy_setopt(curl.get(), CURLOPT_POST, 1L);
+    curl_easy_setopt(curl.get(), CURLOPT_POSTFIELDSIZE,
+                     static_cast<long>(payload.size()));
+    curl_easy_setopt(curl.get(), CURLOPT_COPYPOSTFIELDS, payload.c_str());
+  } else if (method != "GET") {
+    throw HdhrError("Unsupported HTTP method " + method + ".", false, url);
+  }
   curl_easy_setopt(curl.get(), CURLOPT_HTTPHEADER, headers.get());
   if (log::enabled(log::kNet, log::Level::trace)) {
     curl_easy_setopt(curl.get(), CURLOPT_DEBUGFUNCTION, curl_trace);
     curl_easy_setopt(curl.get(), CURLOPT_VERBOSE, 1L);
   }
 
-  TV_LOG_DEBUG(log::kNet, "GET {} (timeout {}s)", safe_url, timeout);
+  TV_LOG_DEBUG(log::kNet, "{} {} (timeout {}s)", method, safe_url, request.timeout);
   const auto started = std::chrono::steady_clock::now();
   const CURLcode rc = curl_easy_perform(curl.get());
   curl_easy_getinfo(curl.get(), CURLINFO_RESPONSE_CODE, &http_code);
-  TV_LOG_DEBUG(log::kNet, "GET {} -> curl={} http={} bytes={} in {} ms",
-               safe_url, static_cast<int>(rc), http_code, body.size(),
+  TV_LOG_DEBUG(log::kNet, "{} {} -> curl={} http={} bytes={} in {} ms", method,
+               safe_url, static_cast<int>(rc), http_code, body.text.size(),
                std::chrono::duration_cast<std::chrono::milliseconds>(
                    std::chrono::steady_clock::now() - started)
                    .count());
 
-  if (rc == CURLE_WRITE_ERROR && body.size() > kHdhrMaxResponseBytes) {
+  if (rc == CURLE_WRITE_ERROR && body.text.size() > request.max_bytes) {
     TV_LOG_ERROR(log::kNet, "Response from {} exceeded {} bytes", url,
-                 kHdhrMaxResponseBytes);
-    throw HdhrError("HDHomeRun response was too large to process.", false, url);
+                 request.max_bytes);
+    throw HdhrError(svc.name + " response was too large to process.", false, url);
   }
   if (rc == CURLE_COULDNT_RESOLVE_HOST) {
-    raise_connectivity(
-        "Could not resolve the HDHomeRun hostname. Check the address and DNS.",
-        url);
+    raise_connectivity("Could not resolve " + svc.the +
+                           " hostname. Check the address and DNS.",
+                       url);
   }
   if (rc == CURLE_COULDNT_CONNECT) {
-    raise_connectivity(
-        "Connection refused by the HDHomeRun. Is the device powered on?", url);
+    raise_connectivity("Connection refused by " + svc.the + ". " + svc.refused_hint,
+                       url);
   }
   if (rc == CURLE_OPERATION_TIMEDOUT) {
     raise_connectivity(
-        "Timed out waiting for the HDHomeRun. Check network connectivity.",
-        url);
+        "Timed out waiting for " + svc.the + ". Check network connectivity.", url);
   }
   if (rc == CURLE_SSL_CONNECT_ERROR || rc == CURLE_PEER_FAILED_VERIFICATION) {
-    raise_connectivity("TLS/SSL error talking to the HDHomeRun.", url);
+    raise_connectivity("TLS/SSL error talking to " + svc.the + ".", url);
   }
   if (rc != CURLE_OK) {
-    raise_connectivity(std::string("Could not reach the HDHomeRun device: ") +
-                           curl_easy_strerror(rc),
-                       url);
+    raise_connectivity(
+        "Could not reach " + svc.reach + ": " + curl_easy_strerror(rc), url);
   }
+  const int status = static_cast<int>(http_code);
   if (http_code >= 400) {
     TV_LOG_WARN(log::kNet, "HTTP {} from {}", http_code, url);
   }
   if (http_code == 404) {
-    throw HdhrError(
-        "HDHomeRun endpoint not found (404). Check the device address.", false,
-        url);
+    throw HdhrError(svc.name + " endpoint not found (404). " + svc.not_found_hint,
+                    false, url, status);
   }
   if (http_code >= 500) {
-    throw HdhrError(
-        "HDHomeRun reported a server error (HTTP " + std::to_string(http_code) +
-            "). The device may be busy or scanning channels.",
-        false, url);
+    throw HdhrError(svc.name + " reported a server error (HTTP " +
+                        std::to_string(http_code) + "). " + svc.server_error_hint,
+                    false, url, status);
   }
   if (http_code >= 400) {
-    throw HdhrError("HDHomeRun returned HTTP " + std::to_string(http_code) + ".",
-                    false, url);
+    throw HdhrError(svc.name + " returned HTTP " + std::to_string(http_code) + ".",
+                    false, url, status);
   }
-  if (body.empty() ||
-      std::all_of(body.begin(), body.end(),
+  if (body.text.empty() ||
+      std::all_of(body.text.begin(), body.text.end(),
                   [](unsigned char c) { return std::isspace(c); })) {
-    throw HdhrError("HDHomeRun returned an empty response.", false, url);
+    if (request.allow_empty) {
+      return nullptr;
+    }
+    throw HdhrError(svc.name + " returned an empty response.", false, url, status);
   }
   try {
-    return nlohmann::json::parse(body);
+    return nlohmann::json::parse(body.text);
   } catch (const nlohmann::json::parse_error& exc) {
-    TV_LOG_ERROR(log::kHdhr, "Invalid JSON from {}: {}", url, exc.what());
-    throw HdhrError("HDHomeRun returned invalid JSON.", false, url);
+    TV_LOG_ERROR(log::kNet, "Invalid JSON from {}: {}", url, exc.what());
+    throw HdhrError(svc.name + " returned invalid JSON.", false, url, status);
   }
 }
 

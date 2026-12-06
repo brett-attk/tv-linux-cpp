@@ -56,6 +56,8 @@ add_library(tv_core STATIC
   src/model/hdhr_discover.cpp
   src/model/hdhr_guide.cpp
   src/model/hdhr_signal.cpp
+  src/model/jellyfin.cpp
+  src/model/virtual_channel.cpp
 )
 target_include_directories(tv_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(tv_core PUBLIC nlohmann_json::nlohmann_json PkgConfig::CURL
@@ -70,6 +72,7 @@ add_library(tv_async STATIC
   src/infra/ui_watchdog.cpp
   src/presenter/guide_controller.cpp
   src/presenter/signal_controller.cpp
+  src/presenter/virtual_controller.cpp
 )
 target_include_directories(tv_async PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(tv_async PUBLIC tv_core PkgConfig::GLIBMM)
@@ -89,6 +92,9 @@ add_executable(tv-cpp
   src/view/playback_bar.cpp
   src/view/dialogs.cpp
   src/view/import_dialog.cpp
+  src/view/jellyfin_dialog.cpp
+  src/view/virtual_wizard.cpp
+  src/view/guide_grid.cpp
   src/infra/theme.cpp
   src/infra/app_icon.cpp
   src/infra/perf.cpp

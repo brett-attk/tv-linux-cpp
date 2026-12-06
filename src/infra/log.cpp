@@ -232,7 +232,8 @@ std::string redact_urls(std::string_view text) {
 }
 
 constexpr std::string_view kSecretHeaders[] = {
-    "proxy-authorization", "authorization", "set-cookie", "cookie"};
+    "proxy-authorization", "x-emby-authorization", "authorization",
+    "x-emby-token", "x-mediabrowser-token", "set-cookie", "cookie"};
 
 /** Masks the values of credential-bearing HTTP headers (to end of line). */
 std::string redact_headers(std::string_view text) {
@@ -354,8 +355,8 @@ std::string redact_bare_userinfo(std::string_view text) {
 }
 
 constexpr std::string_view kSecretKeys[] = {
-    "deviceauth", "password", "passwd", "pwd", "access_token", "refresh_token",
-    "api_key", "apikey", "token", "secret", "auth"};
+    "deviceauth", "password", "passwd", "pwd", "pw", "access_token",
+    "accesstoken", "refresh_token", "api_key", "apikey", "token", "secret", "auth"};
 
 /**
  * Values of credential-like keys in any form: key=value, key: value,

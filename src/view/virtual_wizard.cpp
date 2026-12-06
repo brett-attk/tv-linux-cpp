@@ -1,0 +1,673 @@
+#include "view/virtual_wizard.hpp"
+
+#include "infra/log.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <ctime>
+
+namespace tv {
+namespace {
+
+/** "9 seasons · 97 episodes" (either part left out when unknown). */
+std::string series_detail(const JellyfinItem& s) {
+  auto plural = [](int n, const char* one, const char* many) {
+    return std::to_string(n) + " " + (n == 1 ? one : many);
+  };
+  std::string text;
+  if (s.child_count > 0) {
+    text = plural(s.child_count, "season", "seasons");
+  }
+  if (s.recursive_count >= 0) {
+    text += (text.empty() ? "" : " \xc2\xb7 ") + plural(s.recursive_count, "episode", "episodes");
+  }
+  return text;
+}
+
+constexpr const char* kStepNames[] = {"What to air", "Choose", "Options", "Preview"};
+
+std::string lower(std::string s) {
+  for (char& c : s) {
+    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  }
+  return s;
+}
+
+std::string duration_text(std::int64_t seconds) {
+  const auto minutes = (seconds + 30) / 60;
+  if (minutes < 60) {
+    return std::to_string(minutes) + " min";
+  }
+  const auto h = minutes / 60;
+  const auto m = minutes % 60;
+  return std::to_string(h) + " h" + (m ? " " + std::to_string(m) + " min" : "");
+}
+
+std::string kind_noun(SourceKind kind) {
+  switch (kind) {
+    case SourceKind::Genre:
+      return "movie genres";
+    case SourceKind::Series:
+      return "shows";
+    case SourceKind::Movie:
+      return "movies";
+    case SourceKind::Collection:
+      return "collections";
+  }
+  return "items";
+}
+
+Gtk::Box* page_box(const std::string& title, const std::string& subtitle) {
+  auto* box = Gtk::manage(new Gtk::Box(Gtk::ORIENTATION_VERTICAL, 8));
+  box->set_margin_start(18);
+  box->set_margin_end(12);
+  auto* heading = Gtk::manage(new Gtk::Label("", Gtk::ALIGN_START));
+  heading->set_markup("<span size='large' weight='bold'>" +
+                      Glib::Markup::escape_text(title) + "</span>");
+  box->pack_start(*heading, Gtk::PACK_SHRINK);
+  if (!subtitle.empty()) {
+    auto* sub = Gtk::manage(new Gtk::Label(subtitle, Gtk::ALIGN_START));
+    sub->set_line_wrap(true);
+    sub->set_xalign(0.0f);
+    sub->get_style_context()->add_class("dim-label");
+    box->pack_start(*sub, Gtk::PACK_SHRINK);
+  }
+  return box;
+}
+
+}  // namespace
+
+VirtualWizard::VirtualWizard(Gtk::Window& parent, const JellyfinAuth& auth,
+                             const VirtualChannelDef* existing)
+    : Gtk::Dialog(existing ? "Edit Virtual Channel" : "New Virtual Channel", parent, true),
+      auth_(auth),
+      editing_(existing != nullptr),
+      pick_title_("", Gtk::ALIGN_START),
+      pick_status_("", Gtk::ALIGN_START),
+      preview_summary_("", Gtk::ALIGN_START) {
+  if (existing) {
+    base_ = *existing;
+    for (const auto& s : existing->sources) {
+      selected_[s.kind].insert(s.id);
+    }
+  } else {
+    base_.vid = new_virtual_id();
+    base_.seed = new_virtual_seed();
+  }
+
+  add_button("_Cancel", Gtk::RESPONSE_CANCEL);
+  back_btn_ = add_button("_Back", kBack);
+  next_btn_ = add_button("_Next", kNext);
+  set_default_response(kNext);
+  set_default_size(720, 520);
+  signal_response().connect(sigc::mem_fun(*this, &VirtualWizard::on_response_early), false);
+  signal_hide().connect([this] { life_->end(); });
+
+  auto* content = get_content_area();
+  content->set_margin_top(12);
+  content->set_margin_bottom(6);
+  content->set_margin_start(12);
+  content->set_margin_end(12);
+  auto* body = Gtk::manage(new Gtk::Box(Gtk::ORIENTATION_HORIZONTAL, 0));
+  content->pack_start(*body, Gtk::PACK_EXPAND_WIDGET);
+
+  // Step list on the left.
+  auto* steps = Gtk::manage(new Gtk::Box(Gtk::ORIENTATION_VERTICAL, 10));
+  steps->set_margin_end(12);
+  steps->set_size_request(130, -1);
+  for (int i = 0; i < kStepCount; ++i) {
+    auto* label = Gtk::manage(new Gtk::Label("", Gtk::ALIGN_START));
+    step_labels_.push_back(label);
+    steps->pack_start(*label, Gtk::PACK_SHRINK);
+  }
+  body->pack_start(*steps, Gtk::PACK_SHRINK);
+  body->pack_start(*Gtk::manage(new Gtk::Separator(Gtk::ORIENTATION_VERTICAL)), Gtk::PACK_SHRINK);
+
+  stack_.set_transition_type(Gtk::STACK_TRANSITION_TYPE_SLIDE_LEFT_RIGHT);
+  stack_.set_hexpand(true);
+  stack_.add(*build_kind_page(), "kind");
+  stack_.add(*build_pick_page(), "pick");
+  stack_.add(*build_options_page(), "options");
+  stack_.add(*build_preview_page(), "preview");
+  body->pack_start(stack_, Gtk::PACK_EXPAND_WIDGET);
+
+  if (existing && !existing->sources.empty()) {
+    switch (existing->sources.front().kind) {
+      case SourceKind::Genre:
+        genre_radio_.set_active(true);
+        break;
+      case SourceKind::Series:
+        series_radio_.set_active(true);
+        break;
+      case SourceKind::Movie:
+        movie_radio_.set_active(true);
+        break;
+      case SourceKind::Collection:
+        collection_radio_.set_active(true);
+        break;
+    }
+    setting_name_ = true;
+    name_entry_.set_text(existing->name);
+    setting_name_ = false;
+    name_auto_ = false;
+    (existing->order == PlayOrder::Shuffle ? shuffle_radio_ : sequential_radio_).set_active(true);
+    break_spin_.set_value(static_cast<double>(existing->filler_seconds) / 60.0);
+  }
+
+  show_all();
+  go(kKind);
+}
+
+VirtualWizard::~VirtualWizard() { life_->end(); }
+
+// ---- pages -----------------------------------------------------------------------
+
+Gtk::Widget* VirtualWizard::build_kind_page() {
+  auto* box = page_box("What should this channel air?",
+                       "Pick where its programs come from. You can change this later "
+                       "with Edit\xe2\x80\xa6 on the channel.");
+  series_radio_.join_group(genre_radio_);
+  movie_radio_.join_group(genre_radio_);
+  collection_radio_.join_group(genre_radio_);
+  series_radio_.set_active(true);
+  struct Option {
+    Gtk::RadioButton* radio;
+    const char* hint;
+  };
+  for (const Option& o :
+       {Option{&series_radio_, "A lineup of TV series you choose."},
+        Option{&movie_radio_, "A movie channel from titles you choose."},
+        Option{&genre_radio_, "Every movie in one or more genres, e.g. Comedy."},
+        Option{&collection_radio_, "Everything in a Jellyfin collection or playlist."}}) {
+    box->pack_start(*o.radio, Gtk::PACK_SHRINK);
+    auto* hint = Gtk::manage(new Gtk::Label(o.hint, Gtk::ALIGN_START));
+    hint->set_margin_start(26);
+    hint->get_style_context()->add_class("dim-label");
+    box->pack_start(*hint, Gtk::PACK_SHRINK);
+  }
+  return box;
+}
+
+Gtk::Widget* VirtualWizard::build_pick_page() {
+  auto* box = page_box("", "");
+  // page_box's heading is replaced by pick_title_, which names the kind.
+  box->remove(*box->get_children().front());
+  pick_title_.set_xalign(0.0f);
+  box->pack_start(pick_title_, Gtk::PACK_SHRINK);
+  box->reorder_child(pick_title_, 0);
+
+  search_.set_placeholder_text("Search");
+  search_.signal_search_changed().connect([this] { filter_->refilter(); });
+  box->pack_start(search_, Gtk::PACK_SHRINK);
+
+  store_ = Gtk::ListStore::create(columns_);
+  filter_ = Gtk::TreeModelFilter::create(store_);
+  filter_->set_visible_func([this](const Gtk::TreeModel::const_iterator& it) {
+    const std::string needle = lower(search_.get_text());
+    if (needle.empty()) {
+      return true;
+    }
+    const Glib::ustring label = (*it)[columns_.label];
+    return lower(label).find(needle) != std::string::npos;
+  });
+  tree_.set_model(filter_);
+  tree_.set_headers_visible(false);
+  tree_.set_enable_search(false);
+
+  auto* toggle = Gtk::manage(new Gtk::CellRendererToggle());
+  toggle->signal_toggled().connect(sigc::mem_fun(*this, &VirtualWizard::on_toggled));
+  auto* toggle_col = Gtk::manage(new Gtk::TreeViewColumn());
+  toggle_col->pack_start(*toggle, false);
+  toggle_col->add_attribute(toggle->property_active(), columns_.selected);
+  tree_.append_column(*toggle_col);
+
+  auto* name_cell = Gtk::manage(new Gtk::CellRendererText());
+  name_cell->property_ellipsize() = Pango::ELLIPSIZE_END;
+  auto* name_col = Gtk::manage(new Gtk::TreeViewColumn("Name", *name_cell));
+  name_col->add_attribute(name_cell->property_text(), columns_.label);
+  name_col->set_expand(true);
+  tree_.append_column(*name_col);
+
+  auto* detail_cell = Gtk::manage(new Gtk::CellRendererText());
+  detail_cell->property_foreground_rgba() = Gdk::RGBA("rgba(128,128,128,1)");
+  auto* detail_col = Gtk::manage(new Gtk::TreeViewColumn("Details", *detail_cell));
+  detail_col->add_attribute(detail_cell->property_text(), columns_.detail);
+  tree_.append_column(*detail_col);
+
+  // Clicking anywhere on a row toggles it.
+  tree_.signal_row_activated().connect(
+      [this](const Gtk::TreeModel::Path& path, Gtk::TreeViewColumn*) {
+        on_toggled(path.to_string());
+      });
+
+  auto* scrolled = Gtk::manage(new Gtk::ScrolledWindow());
+  scrolled->set_policy(Gtk::POLICY_NEVER, Gtk::POLICY_AUTOMATIC);
+  scrolled->set_shadow_type(Gtk::SHADOW_IN);
+  scrolled->set_vexpand(true);
+  scrolled->add(tree_);
+  box->pack_start(*scrolled, Gtk::PACK_EXPAND_WIDGET);
+
+  pick_status_.set_ellipsize(Pango::ELLIPSIZE_END);
+  box->pack_start(pick_status_, Gtk::PACK_SHRINK);
+  return box;
+}
+
+Gtk::Widget* VirtualWizard::build_options_page() {
+  auto* box = page_box("Channel options", "");
+  auto* grid = Gtk::manage(new Gtk::Grid());
+  grid->set_row_spacing(10);
+  grid->set_column_spacing(10);
+
+  grid->attach(*Gtk::manage(new Gtk::Label("Name:", Gtk::ALIGN_START)), 0, 0, 1, 1);
+  name_entry_.set_hexpand(true);
+  name_entry_.set_activates_default(true);
+  name_entry_.signal_changed().connect([this] {
+    if (!setting_name_) {
+      name_auto_ = false;
+    }
+    update_buttons();
+  });
+  grid->attach(name_entry_, 1, 0, 2, 1);
+
+  auto* order_label = Gtk::manage(new Gtk::Label("Order:", Gtk::ALIGN_START));
+  order_label->set_valign(Gtk::ALIGN_START);
+  grid->attach(*order_label, 0, 1, 1, 1);
+  shuffle_radio_.join_group(sequential_radio_);
+  sequential_radio_.set_active(true);
+  auto* orders = Gtk::manage(new Gtk::Box(Gtk::ORIENTATION_VERTICAL, 4));
+  orders->pack_start(sequential_radio_, Gtk::PACK_SHRINK);
+  orders->pack_start(shuffle_radio_, Gtk::PACK_SHRINK);
+  grid->attach(*orders, 1, 1, 2, 1);
+
+  grid->attach(*Gtk::manage(new Gtk::Label("Break between items:", Gtk::ALIGN_START)), 0, 2,
+               1, 1);
+  break_spin_.set_range(0, 30);
+  break_spin_.set_increments(1, 5);
+  break_spin_.set_digits(0);
+  break_spin_.set_value(static_cast<double>(kDefaultFillerSeconds) / 60.0);
+  break_spin_.set_halign(Gtk::ALIGN_START);
+  grid->attach(break_spin_, 1, 2, 1, 1);
+  grid->attach(*Gtk::manage(new Gtk::Label("minutes (a \xe2\x80\x9c" "Coming up next\xe2\x80\x9d card)",
+                                           Gtk::ALIGN_START)),
+               2, 2, 1, 1);
+  box->pack_start(*grid, Gtk::PACK_SHRINK);
+
+  auto* note = Gtk::manage(new Gtk::Label(
+      "Like broadcast TV, a virtual channel plays on a schedule: tuning in joins "
+      "whatever is on, and it can't be paused or skipped.",
+      Gtk::ALIGN_START));
+  note->set_line_wrap(true);
+  note->set_xalign(0.0f);
+  note->set_margin_top(12);
+  note->get_style_context()->add_class("dim-label");
+  box->pack_start(*note, Gtk::PACK_SHRINK);
+  return box;
+}
+
+Gtk::Widget* VirtualWizard::build_preview_page() {
+  auto* box = page_box("Preview", "");
+  preview_summary_.set_line_wrap(true);
+  preview_summary_.set_xalign(0.0f);
+  box->pack_start(preview_summary_, Gtk::PACK_SHRINK);
+  preview_list_.set_selection_mode(Gtk::SELECTION_NONE);
+  auto* scrolled = Gtk::manage(new Gtk::ScrolledWindow());
+  scrolled->set_policy(Gtk::POLICY_NEVER, Gtk::POLICY_AUTOMATIC);
+  scrolled->set_shadow_type(Gtk::SHADOW_IN);
+  scrolled->set_vexpand(true);
+  scrolled->add(preview_list_);
+  box->pack_start(*scrolled, Gtk::PACK_EXPAND_WIDGET);
+  return box;
+}
+
+// ---- navigation ----------------------------------------------------------------------
+
+void VirtualWizard::on_response_early(int response) {
+  if (response != kBack && response != kNext) {
+    return;
+  }
+  g_signal_stop_emission_by_name(gobj(), "response");  // keep the wizard open
+  if (response == kBack) {
+    go(step_ - 1);
+    return;
+  }
+  if (step_ < kPreview) {
+    go(step_ + 1);
+    return;
+  }
+  if (pool_.empty() || preview_loading_) {
+    return;
+  }
+  result_ = make_def();
+  Gtk::Dialog::response(Gtk::RESPONSE_OK);
+}
+
+void VirtualWizard::go(int step) {
+  step_ = std::clamp(step, 0, kStepCount - 1);
+  stack_.set_visible_child(*stack_.get_children().at(static_cast<size_t>(step_)));
+  for (int i = 0; i < kStepCount; ++i) {
+    const std::string name = Glib::Markup::escape_text(kStepNames[i]);
+    step_labels_[static_cast<size_t>(i)]->set_markup(
+        i == step_ ? "<b>" + std::to_string(i + 1) + ". " + name + "</b>"
+                   : "<span alpha='60%'>" + std::to_string(i + 1) + ". " + name + "</span>");
+  }
+  if (step_ == kPick) {
+    load_choices();
+    search_.grab_focus();
+  } else if (step_ == kOptions) {
+    suggest_name();
+    name_entry_.grab_focus();
+  } else if (step_ == kPreview) {
+    build_preview();
+  }
+  update_buttons();
+}
+
+void VirtualWizard::update_buttons() {
+  back_btn_->set_sensitive(step_ > kKind);
+  next_btn_->set_label(step_ == kPreview ? (editing_ ? "_Save" : "_Create") : "_Next");
+  next_btn_->set_use_underline(true);
+  bool ok = true;
+  if (step_ == kPick) {
+    ok = !selected_sources().empty();
+  } else if (step_ == kOptions) {
+    ok = !Glib::ustring(name_entry_.get_text()).empty();
+  } else if (step_ == kPreview) {
+    ok = !preview_loading_ && !pool_.empty();
+  }
+  next_btn_->set_sensitive(ok);
+}
+
+SourceKind VirtualWizard::kind() const {
+  if (genre_radio_.get_active()) {
+    return SourceKind::Genre;
+  }
+  if (movie_radio_.get_active()) {
+    return SourceKind::Movie;
+  }
+  if (collection_radio_.get_active()) {
+    return SourceKind::Collection;
+  }
+  return SourceKind::Series;
+}
+
+// ---- choices ----------------------------------------------------------------------------
+
+void VirtualWizard::load_choices() {
+  const auto k = kind();
+  pick_title_.set_markup("<span size='large' weight='bold'>Choose " + kind_noun(k) +
+                         "</span>");
+  fill_choices();
+  if (choices_.count(k) || loading_.count(k)) {
+    return;
+  }
+  loading_.insert(k);
+  pick_status_.set_text("Loading " + kind_noun(k) + " from Jellyfin\xe2\x80\xa6");
+  bg::run("jf-browse", [life = life_, auth = auth_, k, this] {
+    std::vector<Choice> out;
+    std::string error;
+    try {
+      const JellyfinClient client(auth);
+      switch (k) {
+        case SourceKind::Genre:
+          for (const auto& name : client.movie_genres()) {
+            out.push_back({name, name, ""});
+          }
+          break;
+        case SourceKind::Series:
+          for (const auto& s : client.series()) {
+            out.push_back({s.id, s.display_title(), series_detail(s)});
+          }
+          break;
+        case SourceKind::Movie:
+          for (const auto& m : client.movies()) {
+            out.push_back({m.id, m.display_title(),
+                           m.runtime > 0 ? duration_text(m.runtime) : std::string()});
+          }
+          break;
+        case SourceKind::Collection:
+          for (const auto& c : client.collections()) {
+            std::string detail = c.type == "Playlist" ? "Playlist" : "Collection";
+            if (c.child_count > 0) {
+              detail += " \xc2\xb7 " + std::to_string(c.child_count) + " items";
+            }
+            out.push_back({c.id, c.name, detail});
+          }
+          break;
+      }
+    } catch (const std::exception& exc) {
+      error = exc.what();
+      TV_LOG_WARN(log::kJellyfin, "Could not list {}: {}", kind_noun(k), error);
+    }
+    bg::post(life, [this, k, out = std::move(out), error]() mutable {
+      on_choices(k, std::move(out), error);
+    });
+  });
+}
+
+void VirtualWizard::on_choices(SourceKind k, std::vector<Choice> choices,
+                               const std::string& error) {
+  loading_.erase(k);
+  if (!error.empty()) {
+    if (kind() == k) {
+      pick_status_.set_text(error);
+      pick_status_.set_tooltip_text(error);
+    }
+    return;  // not cached: going back and forth retries
+  }
+  choices_[k] = std::move(choices);
+  if (kind() == k) {
+    fill_choices();
+  }
+}
+
+void VirtualWizard::fill_choices() {
+  const auto k = kind();
+  store_->clear();
+  const auto it = choices_.find(k);
+  if (it != choices_.end()) {
+    const auto& chosen = selected_[k];
+    for (const auto& c : it->second) {
+      auto row = *store_->append();
+      row[columns_.selected] = chosen.count(c.id) > 0;
+      row[columns_.label] = c.label;
+      row[columns_.detail] = c.detail;
+      row[columns_.id] = c.id;
+    }
+  }
+  update_selection_label();
+  update_buttons();
+}
+
+void VirtualWizard::on_toggled(const Glib::ustring& path) {
+  auto it = filter_->get_iter(Gtk::TreeModel::Path(path));
+  if (!it) {
+    return;
+  }
+  auto child = filter_->convert_iter_to_child_iter(it);
+  const bool on = !(*child)[columns_.selected];
+  (*child)[columns_.selected] = on;
+  const std::string id = Glib::ustring((*child)[columns_.id]);
+  if (on) {
+    selected_[kind()].insert(id);
+  } else {
+    selected_[kind()].erase(id);
+  }
+  update_selection_label();
+  update_buttons();
+}
+
+std::vector<VirtualSource> VirtualWizard::selected_sources() const {
+  std::vector<VirtualSource> out;
+  const auto k = kind();
+  const auto sel = selected_.find(k);
+  if (sel == selected_.end() || sel->second.empty()) {
+    return out;
+  }
+  const auto list = choices_.find(k);
+  if (list != choices_.end()) {
+    for (const auto& c : list->second) {  // library order
+      if (sel->second.count(c.id)) {
+        out.push_back({k, c.id, c.label});
+      }
+    }
+    return out;
+  }
+  // Not loaded yet (editing): keep the saved labels.
+  for (const auto& s : base_.sources) {
+    if (s.kind == k && sel->second.count(s.id)) {
+      out.push_back(s);
+    }
+  }
+  return out;
+}
+
+void VirtualWizard::update_selection_label() {
+  const auto k = kind();
+  if (loading_.count(k)) {
+    return;
+  }
+  const auto total = choices_.count(k) ? choices_.at(k).size() : 0;
+  const auto chosen = selected_sources().size();
+  std::string text = std::to_string(chosen) + " of " + std::to_string(total) + " " +
+                     kind_noun(k) + " selected";
+  if (chosen == 0) {
+    text += " \xe2\x80\x94 tick one or more";
+  }
+  pick_status_.set_text(text);
+  pick_status_.set_tooltip_text("");
+}
+
+void VirtualWizard::suggest_name() {
+  if (!name_auto_) {
+    return;
+  }
+  const auto sources = selected_sources();
+  if (sources.empty()) {
+    return;
+  }
+  std::string name = sources.front().label;
+  if (kind() == SourceKind::Movie) {
+    name = sources.size() == 1 ? sources.front().label : "Movie Night";
+  } else if (sources.size() == 2) {
+    name += " & " + sources[1].label;
+  } else if (sources.size() > 2) {
+    name += " & More";
+  }
+  if (kind() == SourceKind::Genre) {
+    name += " Movies";
+  }
+  setting_name_ = true;
+  name_entry_.set_text(name);
+  setting_name_ = false;
+}
+
+// ---- preview ------------------------------------------------------------------------------
+
+VirtualChannelDef VirtualWizard::make_def() const {
+  VirtualChannelDef def = base_;
+  def.name = name_entry_.get_text();
+  def.sources = selected_sources();
+  def.order = shuffle_radio_.get_active() ? PlayOrder::Shuffle : PlayOrder::Sequential;
+  def.filler_seconds = static_cast<std::int64_t>(break_spin_.get_value_as_int()) * 60;
+  return def;
+}
+
+void VirtualWizard::build_preview() {
+  const auto def = make_def();
+  std::string key;
+  for (const auto& s : def.sources) {
+    key += std::string(to_string(s.kind)) + ":" + s.id + "\n";
+  }
+  if (key == preview_key_ && !pool_.empty()) {
+    on_preview(preview_request_, pool_, "");  // only the order or breaks changed
+    return;
+  }
+  preview_key_ = key;
+  pool_.clear();
+  preview_loading_ = true;
+  const int request = ++preview_request_;
+  for (auto* child : preview_list_.get_children()) {
+    preview_list_.remove(*child);  // managed rows are freed by GTK
+  }
+  preview_summary_.set_text("Looking up episodes and runtimes in Jellyfin\xe2\x80\xa6");
+  bg::run("jf-pool", [life = life_, auth = auth_, def, request, this] {
+    std::optional<std::vector<PoolItem>> pool;
+    std::string error;
+    try {
+      const JellyfinClient client(auth);
+      pool = build_pool(def, client);
+    } catch (const std::exception& exc) {
+      error = exc.what();
+    }
+    bg::post(life, [this, request, pool = std::move(pool), error]() mutable {
+      on_preview(request, std::move(pool), error);
+    });
+  });
+}
+
+void VirtualWizard::on_preview(int request, std::optional<std::vector<PoolItem>> pool,
+                               const std::string& error) {
+  if (request != preview_request_) {
+    return;  // superseded
+  }
+  preview_loading_ = false;
+  for (auto* child : preview_list_.get_children()) {
+    preview_list_.remove(*child);  // managed rows are freed by GTK
+  }
+  if (!pool) {
+    preview_key_.clear();
+    preview_summary_.set_text("Could not read the library: " + error);
+    update_buttons();
+    return;
+  }
+  pool_ = std::move(*pool);
+  if (pool_.empty()) {
+    preview_summary_.set_text(
+        "Nothing playable was found (items need a known running time). "
+        "Go back and choose something else.");
+    update_buttons();
+    return;
+  }
+  std::int64_t total = 0;
+  for (const auto& p : pool_) {
+    total += p.runtime;
+  }
+  preview_summary_.set_text(std::to_string(pool_.size()) + " programs, about " +
+                            duration_text(total) +
+                            " in all. Here is how the next few hours would look:");
+
+  VirtualChannel sample;
+  sample.def = make_def();
+  sample.pool = pool_;
+  const auto now = static_cast<std::int64_t>(std::time(nullptr));
+  extend_schedule(sample, now + 6 * 3600, now);
+  int shown = 0;
+  for (const auto& e : sample.schedule) {
+    if (shown++ >= 14) {
+      break;
+    }
+    auto* row = Gtk::manage(new Gtk::Box(Gtk::ORIENTATION_HORIZONTAL, 12));
+    row->set_margin_start(8);
+    row->set_margin_end(8);
+    row->set_margin_top(3);
+    row->set_margin_bottom(3);
+    auto* time = Gtk::manage(new Gtk::Label(format_clock(e.start), Gtk::ALIGN_END));
+    time->set_width_chars(9);
+    time->get_style_context()->add_class("dim-label");
+    row->pack_start(*time, Gtk::PACK_SHRINK);
+    auto* what = Gtk::manage(new Gtk::Label("", Gtk::ALIGN_START));
+    what->set_ellipsize(Pango::ELLIPSIZE_END);
+    if (e.filler) {
+      what->set_markup("<i>\xe2\x80\x94 Coming up next \xe2\x80\x94</i>");
+      what->get_style_context()->add_class("dim-label");
+    } else {
+      what->set_text(e.title + (e.episode_title.empty() ? "" : "  " + e.episode_title));
+    }
+    row->pack_start(*what, Gtk::PACK_EXPAND_WIDGET);
+    preview_list_.append(*row);
+  }
+  preview_list_.show_all();
+  update_buttons();
+}
+
+}  // namespace tv

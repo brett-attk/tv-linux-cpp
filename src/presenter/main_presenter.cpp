@@ -5,7 +5,10 @@
 #include "model/persist.hpp"
 #include "view/channel_list.hpp"
 #include "view/dialogs.hpp"
+#include "view/guide_grid.hpp"
 #include "view/import_dialog.hpp"
+#include "view/jellyfin_dialog.hpp"
+#include "view/virtual_wizard.hpp"
 #include "view/main_window.hpp"
 #include "view/playback_bar.hpp"
 
@@ -32,6 +35,7 @@ MainPresenter::MainPresenter(MainWindow& window)
 
   window_.controls().set_osc_active(settings_.osc_enabled);
   window_.channels().reload(store_.list());
+  window_.channels().set_rebuild_handler([this] { rebuild_schedule(); });
   // Controllers only ever call these on the UI thread.
   auto guide_deps = GuideController::default_deps();
   guide_deps.show_channel = [this](const std::string& id, const std::string& line,
@@ -39,11 +43,13 @@ MainPresenter::MainPresenter(MainWindow& window)
     window_.channels().set_guide_info(id, line, tooltip);
   };
   guide_deps.show_playing = [this](const std::string& details) {
-    window_.controls().set_now_show(details);
+    if (!current_ || !is_virtual(*current_)) {  // virtual channels have their own
+      window_.controls().set_now_show(details);
+    }
   };
   guide_ = std::make_unique<GuideController>(std::move(guide_deps),
                                              settings_.guide_enabled);
-  guide_->set_channels(store_.list());
+  guide_->set_channels(stream_channels());
 
   auto signal_deps = SignalController::default_deps();
   signal_deps.show = [this](const std::string& id, std::optional<SignalColor> color,
@@ -51,7 +57,37 @@ MainPresenter::MainPresenter(MainWindow& window)
     window_.channels().set_signal(id, color, tooltip, live);
   };
   signal_ = std::make_unique<SignalController>(std::move(signal_deps));
-  signal_->set_channels(store_.list());
+  signal_->set_channels(stream_channels());
+
+  auto virtual_deps = VirtualController::default_deps();
+  virtual_deps.show_channel = [this](const std::string& id, const std::string& line,
+                                     const std::string& tooltip) {
+    window_.channels().set_guide_info(id, line, tooltip);
+  };
+  virtual_deps.show_playing = [this](const std::string& details) {
+    if (current_ && is_virtual(*current_)) {
+      window_.controls().set_now_show(details);
+    }
+  };
+  virtual_deps.play = [this](const std::string& url, const PlayOptions& options) {
+    return player_.play(url, options);
+  };
+  virtual_deps.show_card = [this](const std::string& text) { return player_.show_card(text); };
+  virtual_deps.seek = [this](double seconds) { player_.seek_to(seconds); };
+  virtual_deps.query_position = [this](std::function<void(std::optional<double>)> done) {
+    player_.query_position(std::move(done));
+  };
+  virtual_ = std::make_unique<VirtualController>(std::move(virtual_deps));
+  virtual_->set_auth(load_jellyfin_auth());
+  virtual_->set_channels(store_.list());
+  // mpv reports on its own thread; hand events to the tuner on the UI thread.
+  player_.set_media_handler([life = life_, this](const MediaEvent& event) {
+    bg::post(life, [this, event] {
+      if (virtual_) {
+        virtual_->on_media_event(event);
+      }
+    });
+  });
 
   window_.video_area().signal_realize().connect(
       sigc::mem_fun(*this, &MainPresenter::on_video_realize));
@@ -62,6 +98,9 @@ MainPresenter::MainPresenter(MainWindow& window)
 }
 
 MainPresenter::~MainPresenter() {
+  guide_window_.reset();
+  life_->end();
+  player_.set_media_handler({});
   perf::shutdown();
   player_.shutdown();
 }
@@ -136,11 +175,27 @@ void MainPresenter::reload_list(const std::optional<std::string>& select_id) {
   window_.channels().reload(store_.list(), select_id ? select_id : playing_id,
                             playing_id);
   if (guide_) {
-    guide_->set_channels(store_.list());
+    guide_->set_channels(stream_channels());
   }
   if (signal_) {
-    signal_->set_channels(store_.list());
+    signal_->set_channels(stream_channels());
   }
+  if (virtual_) {
+    virtual_->set_channels(store_.list());
+  }
+  if (guide_window_ && guide_window_->get_visible()) {
+    guide_window_->refresh();
+  }
+}
+
+std::vector<Channel> MainPresenter::stream_channels() const {
+  std::vector<Channel> out;
+  for (auto& channel : store_.list()) {
+    if (!is_virtual(channel)) {
+      out.push_back(std::move(channel));
+    }
+  }
+  return out;
 }
 
 std::optional<Channel> MainPresenter::selected_channel() const {
@@ -192,19 +247,36 @@ void MainPresenter::play_channel(const Channel& channel) {
   TV_LOG_DEBUG(log::kPresenter, "Channel '{}' url={}", channel.name,
                channel.url);
   const auto size = snapshot_window_size();
+  const bool virt = is_virtual(channel);
   current_ = channel;
   window_.controls().set_now_playing(channel.name);
+  window_.controls().set_now_show("");
+  window_.controls().set_live(virt);
+  const std::optional<Channel> stream =
+      virt ? std::nullopt : std::optional<Channel>(channel);
   if (guide_) {
-    guide_->set_playing(channel);
+    guide_->set_playing(stream);
   }
   if (signal_) {
-    signal_->set_playing(channel);
+    signal_->set_playing(stream);
   }
-  if (player_ready_) {
-    player_.play(channel.url);
+  if (virt) {
+    if (player_ready_ && virtual_) {
+      virtual_->tune(channel);
+    }
+  } else {
+    if (virtual_) {
+      virtual_->untune();
+    }
+    if (player_ready_) {
+      player_.play(channel.url);
+    }
   }
   window_.channels().select(channel.id);
   window_.channels().set_playing(channel.id);
+  if (guide_window_) {
+    guide_window_->set_playing(channel.id);
+  }
   schedule_size_restore(size, true);
 }
 
@@ -223,7 +295,14 @@ void MainPresenter::stop_playback() {
   const auto size = snapshot_window_size();
   current_.reset();
   window_.controls().set_now_playing(std::nullopt);
+  window_.controls().set_live(false);
   window_.channels().set_playing(std::nullopt);
+  if (guide_window_) {
+    guide_window_->set_playing(std::nullopt);
+  }
+  if (virtual_) {
+    virtual_->untune();
+  }
   if (guide_) {
     guide_->set_playing(std::nullopt);
   }
@@ -329,6 +408,10 @@ void MainPresenter::edit_channel() {
   if (!channel) {
     return;
   }
+  if (is_virtual(*channel)) {
+    edit_virtual_channel(*channel);
+    return;
+  }
   ChannelDialog dialog(window_, "Edit Channel", &*channel);
   while (true) {
     const int response = dialog.run();
@@ -424,6 +507,9 @@ void MainPresenter::remove_channel() {
   if (was_playing) {
     stop_playback();
   }
+  if (is_virtual(*channel) && virtual_) {
+    virtual_->forget(virtual_id(*channel));
+  }
   const auto remaining = store_.list();
   std::optional<std::string> select_id;
   if (!remaining.empty() && index >= 0) {
@@ -432,6 +518,146 @@ void MainPresenter::remove_channel() {
     select_id = remaining[static_cast<size_t>(pick)].id;
   }
   reload_list(select_id);
+}
+
+void MainPresenter::jellyfin_server() {
+  JellyfinLoginDialog dialog(window_, virtual_->auth());
+  const int response = dialog.run();
+  dialog.hide();
+  JellyfinAuth auth;
+  if (response == Gtk::RESPONSE_OK) {
+    auth = dialog.result();
+  } else if (response == JellyfinLoginDialog::kSignOut) {
+    const JellyfinAuth old = virtual_->auth();
+    bg::run("jf-sign-out", [old] { JellyfinClient(old).sign_out(); });
+    // Keep the address, name and device id so signing in again is quick.
+    auth.server_url = old.server_url;
+    auth.server_name = old.server_name;
+    auth.user_name = old.user_name;
+    auth.device_id = old.device_id;
+    TV_LOG_INFO(log::kPresenter, "Signed out of Jellyfin");
+  } else {
+    return;
+  }
+  try {
+    save_jellyfin_auth(auth);
+  } catch (const std::exception& exc) {
+    TV_LOG_ERROR(log::kPresenter, "Could not save the Jellyfin sign-in: {}",
+                 log::describe(exc));
+    window_.show_error("Could not save the Jellyfin sign-in: " + std::string(exc.what()) +
+                       "\nDetails: " + log::file_path().string());
+  }
+  virtual_->set_auth(std::move(auth));
+}
+
+bool MainPresenter::ensure_jellyfin() {
+  if (!virtual_->auth().signed_in()) {
+    jellyfin_server();
+  }
+  return virtual_->auth().signed_in();
+}
+
+void MainPresenter::new_virtual_channel() {
+  if (!ensure_jellyfin()) {
+    return;
+  }
+  VirtualWizard wizard(window_, virtual_->auth());
+  const int response = wizard.run();
+  wizard.hide();
+  if (response != Gtk::RESPONSE_OK) {
+    return;
+  }
+  const auto def = wizard.definition();
+  auto [channel, err] = try_store_write<Channel>(
+      [&] { return store_.add(def.name, virtual_url(def.vid)); });
+  if (err || !channel) {
+    TV_LOG_ERROR(log::kPresenter, "Failed to save the new virtual channel: {}",
+                 err ? err->what() : "unknown error");
+    window_.show_error("Could not save channel: " +
+                       std::string(err ? err->what() : "unknown error") +
+                       "\nDetails: " + log::file_path().string());
+    return;
+  }
+  virtual_->create(def, wizard.pool());
+  reload_list(channel->id);
+  play_channel(*channel);
+}
+
+void MainPresenter::edit_virtual_channel(const Channel& channel) {
+  if (!ensure_jellyfin()) {
+    return;
+  }
+  const auto vid = virtual_id(channel);
+  VirtualChannelDef def;
+  if (const auto* existing = virtual_->find(vid)) {
+    def = existing->def;
+  } else {  // the file went missing: start over under the same id
+    def.vid = vid;
+    def.name = channel.name;
+    def.seed = new_virtual_seed();
+  }
+  VirtualWizard wizard(window_, virtual_->auth(), &def);
+  const int response = wizard.run();
+  wizard.hide();
+  if (response != Gtk::RESPONSE_OK) {
+    return;
+  }
+  const auto updated_def = wizard.definition();
+  auto [updated, err] = try_store_write<Channel>([&] {
+    auto result = store_.update(channel.id, updated_def.name, channel.url);
+    if (!result) {
+      throw std::runtime_error("channel missing");
+    }
+    return *result;
+  });
+  if (err || !updated) {
+    window_.show_error("Could not save channel: " +
+                       std::string(err ? err->what() : "unknown error") +
+                       "\nDetails: " + log::file_path().string());
+    return;
+  }
+  virtual_->update(updated_def, wizard.pool());
+  reload_list(updated->id);
+  if (current_ && current_->id == updated->id) {
+    current_ = *updated;
+    window_.controls().set_now_playing(updated->name);
+  }
+}
+
+void MainPresenter::show_guide() {
+  if (!guide_window_) {
+    guide_window_ = std::make_unique<GuideGridWindow>(
+        window_,
+        [this](std::int64_t from, std::int64_t to) {
+          std::vector<GuideRow> rows;
+          for (const auto& channel : store_.list()) {
+            GuideRow row;
+            row.channel_id = channel.id;
+            row.name = channel.name;
+            row.favorite = channel.favorite;
+            row.virtual_channel = is_virtual(channel);
+            if (row.virtual_channel) {
+              row.programs = virtual_->programs(virtual_id(channel), from, to);
+            } else if (guide_) {
+              row.programs = guide_->programs(channel.url, from, to);
+            }
+            rows.push_back(std::move(row));
+          }
+          return rows;
+        },
+        [this](const std::string& channel_id) { play_requested(channel_id); });
+  }
+  guide_window_->set_playing(current_ ? std::optional<std::string>(current_->id)
+                                      : std::nullopt);
+  guide_window_->jump_to_now();
+  guide_window_->present();
+}
+
+void MainPresenter::rebuild_schedule() {
+  auto channel = selected_channel();
+  if (channel && is_virtual(*channel) && virtual_) {
+    virtual_->rebuild(virtual_id(*channel));
+  }
 }
 
 void MainPresenter::volume_up() {
@@ -531,6 +757,14 @@ bool MainPresenter::on_key_press(GdkEventKey* event) {
   }
   if (key == GDK_KEY_m || key == GDK_KEY_M) {
     on_mute_key();
+    return true;
+  }
+  if ((key == GDK_KEY_g || key == GDK_KEY_G) &&
+      !(event->state & (GDK_CONTROL_MASK | GDK_MOD1_MASK))) {
+    if (dynamic_cast<Gtk::Entry*>(window_.get_focus())) {
+      return false;
+    }
+    show_guide();
     return true;
   }
   if (key == GDK_KEY_Page_Up) {

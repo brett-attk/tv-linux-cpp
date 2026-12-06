@@ -1,0 +1,334 @@
+#include "model/channel.hpp"
+#include "model/jellyfin.hpp"
+#include "model/virtual_channel.hpp"
+#include "test_support.hpp"
+
+#include <fstream>
+#include <set>
+
+#include <catch2/catch_test_macros.hpp>
+
+using json = nlohmann::json;
+using tv::PlayOrder;
+using tv::PoolItem;
+using tv::ScheduleEntry;
+using tv::VirtualChannel;
+
+namespace {
+
+constexpr std::int64_t kT0 = 1'765'000'800;  // a :00/:30 boundary
+
+PoolItem episode(const std::string& id, const std::string& series, int s, int e,
+                 std::int64_t runtime = 1320) {
+  PoolItem p;
+  p.id = id;
+  p.title = series;
+  p.series_id = series;
+  p.season = s;
+  p.episode = e;
+  p.episode_title = "S" + std::to_string(s) + "E" + std::to_string(e);
+  p.runtime = runtime;
+  return p;
+}
+
+PoolItem movie(const std::string& id, const std::string& title, std::int64_t runtime = 6000) {
+  PoolItem p;
+  p.id = id;
+  p.title = title;
+  p.runtime = runtime;
+  return p;
+}
+
+VirtualChannel channel(PlayOrder order, std::vector<PoolItem> pool) {
+  VirtualChannel ch;
+  ch.def.vid = "v1";
+  ch.def.name = "Test";
+  ch.def.order = order;
+  ch.def.seed = 42;
+  ch.pool = std::move(pool);
+  return ch;
+}
+
+std::vector<std::string> ids(const std::vector<const PoolItem*>& order) {
+  std::vector<std::string> out;
+  for (const auto* p : order) {
+    out.push_back(p->id);
+  }
+  return out;
+}
+
+std::vector<std::string> aired(const VirtualChannel& ch) {
+  std::vector<std::string> out;
+  for (const auto& e : ch.schedule) {
+    if (!e.filler) {
+      out.push_back(e.item_id);
+    }
+  }
+  return out;
+}
+
+std::vector<PoolItem> big_pool(int n) {
+  std::vector<PoolItem> pool;
+  for (int i = 0; i < n; ++i) {
+    pool.push_back(episode("e" + std::to_string(i), "S" + std::to_string(i % 3), 1, i));
+  }
+  return pool;
+}
+
+}  // namespace
+
+TEST_CASE("virtual channel urls", "[virtual]") {
+  tv::Channel c{"Sitcoms", tv::virtual_url("abc"), "id1", false};
+  REQUIRE(tv::is_virtual(c));
+  REQUIRE(tv::virtual_id(c) == "abc");
+  REQUIRE_FALSE(tv::is_virtual(tv::Channel{"x", "http://1.2.3.4:5004/auto/v2.1", "i", false}));
+  REQUIRE(tv::virtual_id(tv::Channel{"x", "http://h", "i", false}).empty());
+  REQUIRE_FALSE(tv::parse_stream_url(c.url));
+}
+
+TEST_CASE("sequential order interleaves series round-robin, movies last", "[virtual]") {
+  auto ch = channel(PlayOrder::Sequential,
+                    {episode("b2", "B", 1, 2), episode("a1", "A", 1, 1), movie("m2", "Zulu"),
+                     episode("b1", "B", 1, 1), episode("a2", "A", 1, 2), episode("a3", "A", 2, 1),
+                     movie("m1", "Alien")});
+  REQUIRE(ids(tv::play_order(ch.def, ch.pool, 0)) ==
+          std::vector<std::string>{"b1", "a1", "m1", "b2", "a2", "m2", "a3"});
+  // Rounds do not change a sequential order.
+  REQUIRE(ids(tv::play_order(ch.def, ch.pool, 5)) == ids(tv::play_order(ch.def, ch.pool, 0)));
+}
+
+TEST_CASE("shuffle is seeded, varies per round and avoids back-to-back repeats", "[virtual]") {
+  auto ch = channel(PlayOrder::Shuffle, big_pool(20));
+  const auto r0 = ids(tv::play_order(ch.def, ch.pool, 0));
+  REQUIRE(r0 == ids(tv::play_order(ch.def, ch.pool, 0)));
+  REQUIRE(r0 != ids(tv::play_order(ch.def, ch.pool, 1)));
+  REQUIRE(std::set<std::string>(r0.begin(), r0.end()).size() == 20);
+  ch.def.seed = 43;
+  REQUIRE(r0 != ids(tv::play_order(ch.def, ch.pool, 0)));
+  for (std::uint64_t round = 0; round < 50; ++round) {
+    const auto order = tv::play_order(ch.def, ch.pool, round, "e7");
+    REQUIRE(order.front()->id != "e7");
+  }
+}
+
+TEST_CASE("schedule alternates items with filler breaks from an aligned start",
+          "[virtual]") {
+  auto ch = channel(PlayOrder::Sequential, {episode("a1", "A", 1, 1, 1320),
+                                            episode("a2", "A", 1, 2, 1500)});
+  tv::extend_schedule(ch, kT0 + 4 * 3600, kT0 + 1234);
+  REQUIRE(ch.schedule.front().start == kT0);
+  for (std::size_t i = 0; i < ch.schedule.size(); ++i) {
+    const auto& e = ch.schedule[i];
+    REQUIRE(e.filler == (i % 2 == 1));
+    if (e.filler) {
+      REQUIRE(e.end - e.start == 300);
+    }
+    if (i > 0) {
+      REQUIRE(e.start == ch.schedule[i - 1].end);
+    }
+  }
+  REQUIRE(ch.schedule.back().end >= kT0 + 4 * 3600);
+  const auto a = aired(ch);
+  REQUIRE(a[0] == "a1");
+  REQUIRE(a[1] == "a2");
+  REQUIRE(a[2] == "a1");  // loops
+}
+
+TEST_CASE("a zero-length break means items run back-to-back", "[virtual]") {
+  auto ch = channel(PlayOrder::Sequential, {movie("m", "M", 100)});
+  ch.def.filler_seconds = 0;
+  tv::extend_schedule(ch, kT0 + 1000, kT0);
+  REQUIRE(ch.schedule.size() == 10);
+  for (const auto& e : ch.schedule) {
+    REQUIRE_FALSE(e.filler);
+  }
+}
+
+TEST_CASE("extending in pieces gives the same schedule as all at once", "[virtual]") {
+  for (auto order : {PlayOrder::Sequential, PlayOrder::Shuffle}) {
+    auto whole = channel(order, big_pool(7));
+    tv::extend_schedule(whole, kT0 + 3 * 86400, kT0);
+    auto pieces = channel(order, big_pool(7));
+    for (std::int64_t until = kT0 + 3600; until < kT0 + 3 * 86400; until += 5000) {
+      tv::extend_schedule(pieces, until, kT0);
+    }
+    tv::extend_schedule(pieces, kT0 + 3 * 86400, kT0);
+    REQUIRE(aired(pieces) == aired(whole));
+
+    // Round boundaries never repeat an item back-to-back in shuffle mode.
+    const auto a = aired(whole);
+    for (std::size_t i = 1; i < a.size(); ++i) {
+      REQUIRE(a[i] != a[i - 1]);
+    }
+  }
+}
+
+TEST_CASE("library changes continue from the last aired item", "[virtual]") {
+  auto ch = channel(PlayOrder::Sequential,
+                    {episode("a1", "A", 1, 1), episode("a2", "A", 1, 2), episode("a3", "A", 1, 3),
+                     episode("a4", "A", 1, 4)});
+  tv::extend_schedule(ch, kT0 + 1, kT0);  // airs a1
+  tv::extend_schedule(ch, ch.schedule.back().end + 1, kT0);  // a2
+  REQUIRE(aired(ch) == std::vector<std::string>{"a1", "a2"});
+  // a new episode 0 appears before a2 in order, and a3 is removed
+  ch.pool = {episode("a0", "A", 0, 9), episode("a1", "A", 1, 1), episode("a2", "A", 1, 2),
+             episode("a4", "A", 1, 4)};
+  tv::extend_schedule(ch, ch.schedule.back().end + 1, kT0);
+  REQUIRE(aired(ch).back() == "a4");
+
+  // The last aired item itself is removed: what slid into its place airs.
+  ch.pool = {episode("a1", "A", 1, 1), episode("a2", "A", 1, 2), episode("a5", "A", 1, 5),
+             episode("a6", "A", 1, 6)};
+  tv::extend_schedule(ch, ch.schedule.back().end + 1, kT0);
+  REQUIRE(aired(ch).back() == "a6");
+}
+
+TEST_CASE("update_schedule prunes, refills and restarts after a long gap", "[virtual]") {
+  auto ch = channel(PlayOrder::Sequential, big_pool(5));
+  REQUIRE(tv::update_schedule(ch, kT0));
+  REQUIRE(ch.schedule.front().start == kT0);
+  REQUIRE(ch.schedule.back().end >= kT0 + tv::kScheduleHorizon);
+  // Nothing to do while plenty remains.
+  REQUIRE_FALSE(tv::update_schedule(ch, kT0 + 3600));
+  // Six days later (about a day left): old entries dropped, topped up.
+  const auto later = kT0 + 6 * 86400 + 600;
+  REQUIRE(tv::update_schedule(ch, later));
+  REQUIRE(ch.schedule.front().end >= later - tv::kScheduleKeepPast);
+  REQUIRE(ch.schedule.back().end >= later + tv::kScheduleHorizon);
+  REQUIRE(tv::entry_at(ch.schedule, later) >= 0);
+  // Away for longer than the plan covers: restarts at the most recent half
+  // hour, and the order continues.
+  const auto last = ch.cursor.last_item_id;
+  const auto much_later = later + tv::kScheduleHorizon + 30 * 86400 + 100;
+  REQUIRE(tv::update_schedule(ch, much_later));
+  REQUIRE(ch.schedule.front().start == much_later - (much_later % 1800));
+  REQUIRE(ch.schedule.front().item_id != last);
+  // Empty pool: nothing scheduled, nothing crashes.
+  auto empty = channel(PlayOrder::Shuffle, {});
+  REQUIRE_FALSE(tv::update_schedule(empty, kT0));
+  REQUIRE(tv::virtual_now_next(empty.schedule, kT0).empty());
+}
+
+TEST_CASE("entry_at and now/next follow the schedule boundaries", "[virtual]") {
+  auto ch = channel(PlayOrder::Sequential, {episode("a1", "A", 1, 1, 1000),
+                                            episode("a2", "A", 1, 2, 1000)});
+  tv::extend_schedule(ch, kT0 + 5000, kT0);
+  REQUIRE(tv::entry_at(ch.schedule, kT0 - 1) == -1);
+  REQUIRE(tv::entry_at(ch.schedule, kT0) == 0);
+  REQUIRE(tv::entry_at(ch.schedule, kT0 + 999) == 0);
+  REQUIRE(tv::entry_at(ch.schedule, kT0 + 1000) == 1);  // break
+  REQUIRE(tv::entry_at(ch.schedule, kT0 + 1300) == 2);
+  REQUIRE(tv::entry_at(ch.schedule, ch.schedule.back().end) == -1);
+
+  auto during = tv::virtual_now_next(ch.schedule, kT0 + 10);
+  REQUIRE(during.now->episode_title == "S1E1");
+  REQUIRE(during.next->episode_title == "S1E2");
+  auto in_break = tv::virtual_now_next(ch.schedule, kT0 + 1100);
+  REQUIRE_FALSE(in_break.now);
+  REQUIRE(in_break.next->start == kT0 + 1300);
+  REQUIRE(tv::format_now_line(in_break).rfind("Next: A", 0) == 0);
+  auto before = tv::virtual_now_next(ch.schedule, kT0 - 100);
+  REQUIRE(before.next->start == kT0);
+
+  const auto progs = tv::virtual_programs(ch.schedule, kT0 + 500, kT0 + 1400);
+  REQUIRE(progs.size() == 3);
+  REQUIRE(progs[1].filler);
+  REQUIRE(progs[1].title == "Coming up next");
+}
+
+TEST_CASE("virtual channel files round-trip and tolerate damage", "[virtual]") {
+  test::TempDir dir("tv-virtual-files");
+  auto ch = channel(PlayOrder::Shuffle, big_pool(4));
+  ch.def.sources = {{tv::SourceKind::Genre, "Comedy", "Comedy"},
+                    {tv::SourceKind::Series, "s1", "Seinfeld"}};
+  ch.def.seed = 0xF00DF00DF00DF00Dull;
+  ch.def.filler_seconds = 120;
+  ch.pool[0].overview = "Plot";
+  tv::update_schedule(ch, kT0);
+  tv::save_virtual_channel(ch, dir.path());
+
+  const auto loaded = tv::load_virtual_channel(tv::virtual_channel_path("v1", dir.path()));
+  REQUIRE(loaded);
+  REQUIRE(loaded->def.sources == ch.def.sources);
+  REQUIRE(loaded->def.seed == ch.def.seed);
+  REQUIRE(loaded->def.order == PlayOrder::Shuffle);
+  REQUIRE(loaded->def.filler_seconds == 120);
+  REQUIRE(loaded->pool.size() == 4);
+  REQUIRE(loaded->pool[0].overview == "Plot");
+  REQUIRE(loaded->cursor.last_item_id == ch.cursor.last_item_id);
+  REQUIRE(aired(*loaded) == aired(ch));
+  REQUIRE(loaded->schedule.size() == ch.schedule.size());
+
+  // Continuing after a reload matches continuing in memory.
+  auto reloaded = *loaded;
+  tv::extend_schedule(reloaded, kT0 + 10 * 86400, kT0);
+  tv::extend_schedule(ch, kT0 + 10 * 86400, kT0);
+  REQUIRE(aired(reloaded) == aired(ch));
+
+  { std::ofstream(dir.path() / "broken.json") << "{nope"; }
+  { std::ofstream(dir.path() / "notes.txt") << "x"; }
+  REQUIRE(tv::load_virtual_channels(dir.path()).size() == 1);
+  REQUIRE(tv::remove_virtual_channel("v1", dir.path()));
+  REQUIRE_FALSE(tv::remove_virtual_channel("v1", dir.path()));
+  REQUIRE(tv::new_virtual_id().size() == 16);
+  REQUIRE(tv::new_virtual_id() != tv::new_virtual_id());
+}
+
+TEST_CASE("build_pool expands movie genres, series, movies and collections", "[virtual]") {
+  tv::JellyfinAuth auth;
+  auth.server_url = "http://jf:8096";
+  auth.user_id = "u";
+  auth.access_token = "t";
+  auto reply = [](const std::string& items) { return json::parse("{\"Items\":" + items + "}"); };
+  tv::JellyfinClient client(auth, [&](const tv::HttpRequest& r) -> json {
+    const auto& u = r.url;
+    if (u.find("/Shows/s1/") != std::string::npos) {
+      return reply(R"([{"Id":"e1","Type":"Episode","SeriesId":"s1","SeriesName":"Seinfeld",
+                        "ParentIndexNumber":1,"IndexNumber":1,"RunTimeTicks":13200000000},
+                       {"Id":"e0","Type":"Episode","SeriesId":"s1","ParentIndexNumber":1,
+                        "IndexNumber":2}])");
+    }
+    if (u.find("/Shows/s2/") != std::string::npos) {
+      return reply(R"([{"Id":"f1","Type":"Episode","SeriesId":"s2","SeriesName":"Frasier",
+                        "ParentIndexNumber":1,"IndexNumber":1,"RunTimeTicks":13200000000}])");
+    }
+    if (u.find("Ids=m1") != std::string::npos) {
+      return reply(R"([{"Id":"m1","Type":"Movie","Name":"Alien","ProductionYear":1979,
+                        "RunTimeTicks":70000000000}])");
+    }
+    if (u.find("ParentId=c1") != std::string::npos) {
+      return reply(R"([{"Id":"s2","Type":"Series","Name":"Frasier"},
+                       {"Id":"m1","Type":"Movie","Name":"Alien","RunTimeTicks":70000000000},
+                       {"Id":"x","Type":"Book","RunTimeTicks":5}])");
+    }
+    if (u.find("Genres=Comedy") != std::string::npos &&
+        u.find("IncludeItemTypes=Series") != std::string::npos) {
+      return reply(R"([{"Id":"s1","Type":"Series","Name":"Seinfeld"}])");  // must not be used
+    }
+    if (u.find("Genres=Comedy") != std::string::npos &&
+        u.find("IncludeItemTypes=Movie") != std::string::npos) {
+      return reply(R"([{"Id":"g1","Type":"Movie","Name":"Airplane!","ProductionYear":1980,
+                        "RunTimeTicks":52000000000}])");
+    }
+    return reply("[]");
+  });
+  tv::VirtualChannelDef def;
+  def.name = "Mix";
+  def.sources = {{tv::SourceKind::Genre, "Comedy", "Comedy"},
+                 {tv::SourceKind::Movie, "m1", "Alien"},
+                 {tv::SourceKind::Collection, "c1", "Faves"},
+                 {tv::SourceKind::Movie, "gone", "Deleted"}};
+  const auto pool = tv::build_pool(def, client);
+  std::vector<std::string> got;
+  for (const auto& p : pool) {
+    got.push_back(p.id);
+  }
+  // The Comedy genre brings its movies only (no Seinfeld episodes).
+  REQUIRE(got == std::vector<std::string>{"g1", "m1", "f1"});
+  REQUIRE(pool[0].title == "Airplane! (1980)");
+  REQUIRE(pool[0].runtime == 5200);
+  REQUIRE(pool[1].title == "Alien (1979)");
+  REQUIRE(pool[1].series_id.empty());
+  REQUIRE(pool[2].title == "Frasier");
+  REQUIRE(pool[2].episode_title == "S1E1");
+}

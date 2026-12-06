@@ -39,11 +39,14 @@ class ChannelListPane : public Gtk::Box {
    */
   void set_signal(const std::string& channel_id, std::optional<SignalColor> color,
                   const std::string& tooltip, bool live);
+  /** Adds "Rebuild Schedule" to the context menu of virtual channels. */
+  void set_rebuild_handler(ActionHandler on_rebuild) { on_rebuild_ = std::move(on_rebuild); }
 
  private:
   struct RowMeta {
     std::string channel_id;
     bool favorite = false;
+    bool virtual_channel = false;
     Gtk::Button* play_btn = nullptr;
     Gtk::Image* play_image = nullptr;
     Gtk::Label* guide_label = nullptr;
@@ -61,6 +64,7 @@ class ChannelListPane : public Gtk::Box {
   ActionHandler on_edit_;
   ActionHandler on_remove_;
   ActionHandler on_toggle_favorite_;
+  ActionHandler on_rebuild_;
   std::optional<std::string> playing_id_;
   std::map<Gtk::ListBoxRow*, RowMeta> rows_;
   Gtk::ListBox list_box_;

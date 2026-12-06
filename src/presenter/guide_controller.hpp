@@ -63,6 +63,9 @@ class GuideController {
   void refresh_now();
 
   bool fetching() const { return fetching_; }
+  /** Saved listings for a channel URL that overlap [from, to) (guide grid). */
+  std::vector<GuideProgram> programs(const std::string& url, std::int64_t from,
+                                     std::int64_t to) const;
 
  private:
   std::set<std::string> devices() const;

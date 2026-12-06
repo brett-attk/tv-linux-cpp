@@ -23,6 +23,8 @@ struct GuideProgram {
   std::string title;
   std::string episode_title;
   std::string synopsis;
+  /** A virtual channel's break between items (drawn differently in the guide). */
+  bool filler = false;
 };
 
 /** Programs per guide number ("2.1"), each list sorted by start time. */

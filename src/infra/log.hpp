@@ -38,6 +38,8 @@ inline constexpr const char* kMpv = "mpv";        // our libmpv wrapper
 inline constexpr const char* kLibMpv = "libmpv";  // libmpv's own messages
 inline constexpr const char* kHdhr = "hdhr";
 inline constexpr const char* kNet = "net";
+inline constexpr const char* kJellyfin = "jellyfin";
+inline constexpr const char* kVirtual = "virtual";  // virtual channels
 inline constexpr const char* kStore = "store";
 inline constexpr const char* kSettings = "settings";
 inline constexpr const char* kTheme = "theme";
@@ -124,7 +126,7 @@ fs::path file_path();
  * the value of Authorization, Proxy-Authorization, Cookie and Set-Cookie
  * headers, query strings without a scheme ("/path?key=value"), "user:pass@host"
  * without a scheme, and values of credential-like keys (DeviceAuth, password,
- * token, secret, api_key, ...) written as key=value, key: value or JSON.
+ * token, AccessToken, Pw, secret, api_key, ...) written as key=value, key: value or JSON.
  * Replaced text becomes "***".
  */
 std::string redact(std::string_view text);

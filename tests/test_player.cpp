@@ -2,6 +2,11 @@
 #include "infra/mpv_player.hpp"
 #include "test_support.hpp"
 
+#include <atomic>
+#include <mutex>
+#include <optional>
+#include <vector>
+
 #include <catch2/catch_test_macros.hpp>
 
 using namespace std::chrono_literals;
@@ -125,4 +130,78 @@ TEST_CASE("player plays a test pattern in a window and shuts down cleanly",
   REQUIRE(logs.contains("already attached"));
   REQUIRE(logs.contains("mpv shut down in"));
   REQUIRE_FALSE(tv::bg::unclean_shutdown());
+}
+
+TEST_CASE("player starts live media at an offset and reports its events",
+          "[player][x11][virtual]") {
+  HiddenWindow win;
+  if (!win.display) {
+    SKIP("no X display");
+  }
+  test::LogCapture logs;
+  std::mutex m;
+  std::vector<tv::MediaEvent> events;
+  auto saw = [&](tv::MediaEvent::Kind kind, int gen) {
+    std::lock_guard<std::mutex> lock(m);
+    for (const auto& e : events) {
+      if (e.kind == kind && e.gen == gen) {
+        return true;
+      }
+    }
+    return false;
+  };
+  test::LocalHttpServer server([](const std::string&) {
+    return "HTTP/1.1 404 X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+  });
+  {
+    tv::MpvPlayer player(true);
+    player.set_media_handler([&](const tv::MediaEvent& e) {
+      std::lock_guard<std::mutex> lock(m);
+      events.push_back(e);
+    });
+    player.attach(static_cast<int64_t>(win.window));
+
+    // Joining 30 s into a 60 s program.
+    tv::PlayOptions live;
+    live.live = true;
+    live.start = 30.0;
+    const int gen = player.play("av://lavfi:testsrc=size=160x90:rate=10:duration=60", live);
+    REQUIRE(test::pump_until([&] { return saw(tv::MediaEvent::Kind::Loaded, gen); }, 5s));
+    std::optional<double> pos;
+    std::atomic<bool> answered{false};
+    player.query_position([&](std::optional<double> p) {
+      pos = p;
+      answered = true;
+    });
+    REQUIRE(test::pump_until([&] { return answered.load(); }, 2s));
+    REQUIRE(pos);
+    REQUIRE(*pos >= 29.0);
+    REQUIRE(*pos < 35.0);
+    player.seek_to(58.5);  // allowed for the scheduler itself
+    REQUIRE(test::pump_until([&] { return saw(tv::MediaEvent::Kind::Ended, gen); }, 5s));
+
+    // A card keeps its generation while only its text changes.
+    const int card = player.show_card("{\\an5}COMING UP NEXT\\NShow");
+    REQUIRE(card > gen);
+    REQUIRE(player.show_card("{\\an5}COMING UP NEXT\\NShow 0:59") == card);
+    REQUIRE(test::pump_until([&] { return saw(tv::MediaEvent::Kind::Loaded, card); }, 5s));
+
+    // Headers go with the media they were given for, and no further.
+    tv::PlayOptions with_token;
+    with_token.headers = {"Authorization: MediaBrowser Token=\"tok-SECRET\""};
+    const int a = player.play(server.base() + "/Videos/x/stream", with_token);
+    REQUIRE(test::pump_until([&] { return saw(tv::MediaEvent::Kind::Failed, a); }, 5s));
+    const int b = player.play(server.base() + "/other");
+    REQUIRE(test::pump_until([&] { return saw(tv::MediaEvent::Kind::Failed, b); }, 5s));
+    const auto heads = server.heads();
+    REQUIRE(heads.size() >= 2);
+    REQUIRE(heads.front().find("Token=\"tok-SECRET\"") != std::string::npos);
+    REQUIRE(heads.back().find("/other") != std::string::npos);
+    REQUIRE(heads.back().find("tok-SECRET") == std::string::npos);
+    player.shutdown();
+  }
+  REQUIRE_FALSE(logs.contains("mpv command"));  // every command was accepted
+  REQUIRE_FALSE(logs.contains("tok-SECRET"));
+  REQUIRE(logs.contains("live mode on"));
+  REQUIRE(logs.contains("live mode off"));
 }

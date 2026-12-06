@@ -150,6 +150,11 @@ class LocalHttpServer {
     std::lock_guard<std::mutex> lock(mutex_);
     return paths_;
   }
+  /** Raw request heads (request line and headers), in arrival order. */
+  std::vector<std::string> heads() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return heads_;
+  }
 
   static std::string json(const std::string& body, int status = 200) {
     return "HTTP/1.1 " + std::to_string(status) +
@@ -189,6 +194,7 @@ class LocalHttpServer {
       {
         std::lock_guard<std::mutex> lock(mutex_);
         paths_.push_back(path);
+        heads_.push_back(request.substr(0, request.find("\r\n\r\n")));
       }
       ++requests_;
       const auto until = std::chrono::steady_clock::now() + delay_;
@@ -217,6 +223,7 @@ class LocalHttpServer {
   std::atomic<int> requests_{0};
   std::mutex mutex_;
   std::vector<std::string> paths_;
+  std::vector<std::string> heads_;
   std::thread thread_;
 };
 

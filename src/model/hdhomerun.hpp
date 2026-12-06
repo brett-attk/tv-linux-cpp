@@ -29,15 +29,53 @@ struct HdhrChannel {
 class HdhrError : public std::runtime_error {
  public:
   explicit HdhrError(std::string message, bool connectivity = false,
-                     std::optional<std::string> url = std::nullopt);
+                     std::optional<std::string> url = std::nullopt,
+                     int http_status = 0);
 
   bool connectivity() const { return connectivity_; }
   const std::optional<std::string>& url() const { return url_; }
+  /** HTTP status of a failed request (0 when the request never completed). */
+  int http_status() const { return http_status_; }
 
  private:
   bool connectivity_;
   std::optional<std::string> url_;
+  int http_status_;
 };
+
+/** Wording for errors from http_request_json, per kind of server. */
+struct HttpService {
+  std::string name;               // "HDHomeRun"
+  std::string the;                // "the HDHomeRun"
+  std::string reach;              // "the HDHomeRun device"
+  std::string refused_hint;       // "Is the device powered on?"
+  std::string not_found_hint;     // "Check the device address."
+  std::string server_error_hint;  // "The device may be busy or scanning channels."
+};
+
+/** The wording http_get_json has always used. */
+const HttpService& hdhr_http_service();
+
+struct HttpRequest {
+  std::string method = "GET";  // GET or POST
+  std::string url;
+  /** Extra request headers, "Name: value". Values are never logged. */
+  std::vector<std::string> headers;
+  /** JSON request body (POST). */
+  std::optional<std::string> body;
+  double timeout = 8.0;
+  size_t max_bytes = 2'000'000;
+  /** A 2xx reply with no body gives null instead of an error (e.g. 204). */
+  bool allow_empty = false;
+  const HttpService* service = nullptr;  // null: hdhr_http_service()
+};
+
+/**
+ * Performs one request and parses the JSON reply. Only http(s) URLs are
+ * fetched and redirects are not followed. Throws HdhrError with wording from
+ * `service`; connectivity() marks network failures, http_status() the status.
+ */
+nlohmann::json http_request_json(const HttpRequest& request);
 
 using JsonGetter = std::function<nlohmann::json(const std::string& url,
                                                 double timeout)>;

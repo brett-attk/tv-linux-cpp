@@ -148,19 +148,13 @@ void ChannelStore::save() {
 }
 
 std::vector<Channel> ChannelStore::list() const {
-  std::vector<Channel> favorites;
-  std::vector<Channel> others;
-  favorites.reserve(channels_.size());
-  others.reserve(channels_.size());
-  for (const auto& c : channels_) {
-    if (c.favorite) {
-      favorites.push_back(c);
-    } else {
-      others.push_back(c);
-    }
-  }
-  favorites.insert(favorites.end(), others.begin(), others.end());
-  return favorites;
+  // Virtual channels as one group at the top, then the rest; favorites first
+  // within each group. Otherwise the order channels were added is kept.
+  auto rank = [](const Channel& c) { return (is_virtual(c) ? 0 : 2) + (c.favorite ? 0 : 1); };
+  std::vector<Channel> ordered = channels_;
+  std::stable_sort(ordered.begin(), ordered.end(),
+                   [&](const Channel& a, const Channel& b) { return rank(a) < rank(b); });
+  return ordered;
 }
 
 Channel* ChannelStore::find_mut(const std::string& channel_id) {

@@ -120,44 +120,58 @@ Gtk::MenuBar* MainWindow::build_menu_bar() {
   auto* settings_root = Gtk::manage(new Gtk::MenuItem("Settings"));
   settings_root->set_submenu(*settings_menu);
 
-  auto* add_item = Gtk::manage(new Gtk::MenuItem("Add Channel…"));
-  add_item->signal_activate().connect([this] {
+  auto add = [this, settings_menu](const char* label, const char* tooltip,
+                                   void (MainPresenter::*action)()) {
+    auto* item = Gtk::manage(new Gtk::MenuItem(label));
+    if (tooltip) {
+      item->set_tooltip_text(tooltip);
+    }
+    item->signal_activate().connect([this, action] {
+      if (presenter_) {
+        (presenter_.get()->*action)();
+      }
+    });
+    settings_menu->append(*item);
+  };
+  auto separator = [settings_menu] {
+    settings_menu->append(*Gtk::manage(new Gtk::SeparatorMenuItem()));
+  };
+
+  // Grouped by source, in the same order as the channel list: virtual
+  // channels (Jellyfin), then HDHomeRun, then any stream by address.
+  add("New Virtual Channel…",
+      "Make a TV-style channel that plays shows and movies from Jellyfin on a schedule",
+      &MainPresenter::new_virtual_channel);
+  add("Jellyfin Server…", "Sign in to or out of your Jellyfin server",
+      &MainPresenter::jellyfin_server);
+  separator();
+
+  add("Import from HDHomeRun…", "Add channels from an HDHomeRun tuner's lineup",
+      &MainPresenter::import_channels);
+  add("Refresh Guide and Signal Data",
+      "Download the TV guide and read signal levels from the HDHomeRun now",
+      &MainPresenter::refresh_channel_data);
+  separator();
+
+  add("Add Channel…", "Add a channel by its stream address", &MainPresenter::add_channel);
+  separator();
+
+  add("About", nullptr, &MainPresenter::show_about_dialog);
+
+  auto* view_menu = Gtk::manage(new Gtk::Menu());
+  auto* view_root = Gtk::manage(new Gtk::MenuItem("View"));
+  view_root->set_submenu(*view_menu);
+  auto* guide_item = Gtk::manage(new Gtk::MenuItem("TV Guide"));
+  guide_item->set_tooltip_text("What's on now and later, on every channel (G)");
+  guide_item->signal_activate().connect([this] {
     if (presenter_) {
-      presenter_->add_channel();
+      presenter_->show_guide();
     }
   });
-  settings_menu->append(*add_item);
-
-  auto* import_item = Gtk::manage(new Gtk::MenuItem("Import from HDHomeRun…"));
-  import_item->signal_activate().connect([this] {
-    if (presenter_) {
-      presenter_->import_channels();
-    }
-  });
-  settings_menu->append(*import_item);
-
-  auto* refresh_item =
-      Gtk::manage(new Gtk::MenuItem("Refresh Guide and Signal Data"));
-  refresh_item->set_tooltip_text(
-      "Download the TV guide and read signal levels from the HDHomeRun now");
-  refresh_item->signal_activate().connect([this] {
-    if (presenter_) {
-      presenter_->refresh_channel_data();
-    }
-  });
-  settings_menu->append(*refresh_item);
-
-  settings_menu->append(*Gtk::manage(new Gtk::SeparatorMenuItem()));
-
-  auto* about_item = Gtk::manage(new Gtk::MenuItem("About"));
-  about_item->signal_activate().connect([this] {
-    if (presenter_) {
-      presenter_->show_about_dialog();
-    }
-  });
-  settings_menu->append(*about_item);
+  view_menu->append(*guide_item);
 
   menu_bar_.append(*settings_root);
+  menu_bar_.append(*view_root);
   return &menu_bar_;
 }
 

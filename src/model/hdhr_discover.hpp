@@ -6,6 +6,7 @@
 #include "model/hdhomerun.hpp"
 
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
@@ -60,6 +61,21 @@ void enrich_devices(std::vector<HdhrDevice>& devices, double timeout = 2.0,
                     const JsonGetter& getter = {});
 
 namespace detail {
+/** 255.255.255.255 plus the broadcast address of each up, non-loopback NIC. */
+std::vector<std::string> broadcast_targets();
+
+using UdpReplyHandler =
+    std::function<void(const std::vector<std::uint8_t>& packet, const std::string& src_ip)>;
+
+/**
+ * Sends `request` to every target (resending twice) and passes each reply to
+ * `on_reply` until `timeout` seconds pass. Blocking. `what` names the device
+ * kind in logs and errors. Throws HdhrError if no request could be sent.
+ */
+void udp_broadcast(const std::vector<std::string>& targets, std::uint16_t port,
+                   const std::vector<std::uint8_t>& request, double timeout,
+                   const std::string& what, const UdpReplyHandler& on_reply);
+
 /** CRC-32 (IEEE 802.3) as used by the HDHomeRun packet trailer. */
 std::uint32_t crc32(const std::uint8_t* data, std::size_t size);
 /** header + payload + little-endian CRC. */

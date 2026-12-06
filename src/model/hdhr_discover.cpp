@@ -284,8 +284,13 @@ std::vector<HdhrDevice> discover_devices(double timeout) {
   return discover_devices(broadcast_targets(), kHdhrDiscoverPort, timeout);
 }
 
-std::vector<HdhrDevice> discover_devices(const std::vector<std::string>& targets,
-                                         std::uint16_t port, double timeout) {
+namespace detail {
+
+std::vector<std::string> broadcast_targets() { return tv::broadcast_targets(); }
+
+void udp_broadcast(const std::vector<std::string>& targets, std::uint16_t port,
+                   const std::vector<std::uint8_t>& request, double timeout,
+                   const std::string& what, const UdpReplyHandler& on_reply) {
   using Clock = std::chrono::steady_clock;
   const Fd sock(::socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0));
   if (sock.fd < 0) {
@@ -296,32 +301,28 @@ std::vector<HdhrDevice> discover_devices(const std::vector<std::string>& targets
   const int on = 1;
   setsockopt(sock.fd, SOL_SOCKET, SO_BROADCAST, &on, sizeof(on));
 
-  const auto request = encode_discover_request();
   const auto started = Clock::now();
   const auto deadline =
       started + std::chrono::duration_cast<Clock::duration>(
                     std::chrono::duration<double>(std::max(timeout, 0.1)));
   const auto resend_every = (deadline - started) / 3;
 
-  if (log::enabled(log::kHdhr, log::Level::debug)) {
+  if (log::enabled(log::kNet, log::Level::debug)) {
     std::string list;
     for (const auto& target : targets) {
       list += (list.empty() ? "" : ", ") + target;
     }
-    TV_LOG_DEBUG(log::kHdhr, "Discovering HDHomeRun devices via {} (port {})", list,
-                 port);
+    TV_LOG_DEBUG(log::kNet, "Discovering {} via {} (port {})", what, list, port);
   }
 
   std::string last_error = "no targets";
   if (send_requests(sock.fd, targets, port, request, last_error) == 0) {
-    throw HdhrError("Could not send the HDHomeRun discovery broadcast: " + last_error,
+    throw HdhrError("Could not send the " + what + " discovery broadcast: " + last_error,
                     true);
   }
   auto next_send = started + resend_every;
   int sends_left = 2;
 
-  std::vector<HdhrDevice> found;
-  std::set<std::string> seen;
   std::vector<std::uint8_t> buf(kMaxPacket);
   while (true) {
     const auto now = Clock::now();
@@ -355,18 +356,30 @@ std::vector<HdhrDevice> discover_devices(const std::vector<std::string>& targets
     }
     char ip[INET_ADDRSTRLEN] = {};
     inet_ntop(AF_INET, &from.sin_addr, ip, sizeof(ip));
-    auto device = parse_discover_reply(
-        std::vector<std::uint8_t>(buf.begin(), buf.begin() + n), ip);
-    if (!device) {
-      TV_LOG_TRACE(log::kNet, "ignored {}-byte datagram from {}", n, ip);
-      continue;
-    }
-    if (seen.insert(device->device_id).second) {
-      TV_LOG_DEBUG(log::kHdhr, "Discovered HDHomeRun {} at {} ({} tuner(s))",
-                   device->device_id, device->base_url, device->tuner_count);
-      found.push_back(std::move(*device));
-    }
+    on_reply(std::vector<std::uint8_t>(buf.begin(), buf.begin() + n), ip);
   }
+}
+
+}  // namespace detail
+
+std::vector<HdhrDevice> discover_devices(const std::vector<std::string>& targets,
+                                         std::uint16_t port, double timeout) {
+  std::vector<HdhrDevice> found;
+  std::set<std::string> seen;
+  detail::udp_broadcast(
+      targets, port, encode_discover_request(), timeout, "HDHomeRun",
+      [&](const std::vector<std::uint8_t>& packet, const std::string& ip) {
+        auto device = parse_discover_reply(packet, ip);
+        if (!device) {
+          TV_LOG_TRACE(log::kNet, "ignored {}-byte datagram from {}", packet.size(), ip);
+          return;
+        }
+        if (seen.insert(device->device_id).second) {
+          TV_LOG_DEBUG(log::kHdhr, "Discovered HDHomeRun {} at {} ({} tuner(s))",
+                       device->device_id, device->base_url, device->tuner_count);
+          found.push_back(std::move(*device));
+        }
+      });
 
   std::sort(found.begin(), found.end(), [](const HdhrDevice& a, const HdhrDevice& b) {
     in_addr x{}, y{};

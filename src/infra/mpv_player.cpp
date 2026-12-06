@@ -30,6 +30,64 @@ void set_property_string(mpv_handle* mpv, const char* name, const char* value) {
   }
 }
 
+/**
+ * The "media" a text card is drawn on: no-signal snow. Black-and-white noise that
+ * changes every frame, made small (mpv scales it up, which also gives it a
+ * slightly soft, analog look) so it costs next to nothing to decode.
+ */
+constexpr const char* kCardUrl =
+    "av://lavfi:color=c=0x707070:s=480x270:r=24,noise=c0s=90:c0f=t+u";  // luma only: B&W
+constexpr const char* kCardOverlayId = "47";
+constexpr const char* kLiveSection = "tvcpp-live";
+
+// Live TV: every default binding that pauses, seeks, steps, changes speed or
+// moves in the playlist. (The OSC seek bar is hidden separately.)
+constexpr const char* kLiveBindings =
+    "SPACE ignore\np ignore\nP ignore\nPLAY ignore\nPAUSE ignore\n"
+    "PLAYPAUSE ignore\nPLAYONLY ignore\nPAUSEONLY ignore\nSTOP ignore\n"
+    "MBTN_RIGHT ignore\nRIGHT ignore\nLEFT ignore\nUP ignore\nDOWN ignore\n"
+    "Shift+RIGHT ignore\nShift+LEFT ignore\nShift+UP ignore\nShift+DOWN ignore\n"
+    "Ctrl+RIGHT ignore\nCtrl+LEFT ignore\nAlt+RIGHT ignore\nAlt+LEFT ignore\n"
+    "Ctrl+Shift+LEFT ignore\nCtrl+Shift+RIGHT ignore\n"
+    "PGUP ignore\nPGDWN ignore\nShift+PGUP ignore\nShift+PGDWN ignore\n"
+    "[ ignore\n] ignore\n{ ignore\n} ignore\nBS ignore\n. ignore\n, ignore\n"
+    "< ignore\n> ignore\nENTER ignore\nKP_ENTER ignore\nl ignore\nL ignore\n"
+    "WHEEL_UP ignore\nWHEEL_DOWN ignore\nWHEEL_LEFT ignore\nWHEEL_RIGHT ignore\n"
+    "FORWARD ignore\nREWIND ignore\nNEXT ignore\nPREV ignore\n"
+    "MBTN_BACK ignore\nMBTN_FORWARD ignore\nq ignore\nQ ignore\n";
+
+/** "12.345" regardless of the process locale (GTK may change LC_NUMERIC). */
+std::string format_seconds(double seconds) {
+  const auto ms = static_cast<long long>(std::max(0.0, seconds) * 1000.0 + 0.5);
+  std::string frac = std::to_string(ms % 1000);
+  frac.insert(0, 3 - frac.size(), '0');
+  return std::to_string(ms / 1000) + "." + frac;
+}
+
+/** mpv_command, logging a failure (these are best effort). */
+void run_command(mpv_handle* mpv, const char** args) {
+  if (const int rc = mpv_command(mpv, args); rc < 0) {
+    TV_LOG_WARN(log::kMpv, "mpv command '{}' failed: {}", args[0], mpv_error_string(rc));
+  }
+}
+
+void set_string_list(mpv_handle* mpv, const char* name, const std::vector<std::string>& values) {
+  std::vector<mpv_node> items(values.size());
+  for (std::size_t i = 0; i < values.size(); ++i) {
+    items[i].format = MPV_FORMAT_STRING;
+    items[i].u.string = const_cast<char*>(values[i].c_str());
+  }
+  mpv_node_list list{};
+  list.num = static_cast<int>(items.size());
+  list.values = items.data();
+  mpv_node node{};
+  node.format = MPV_FORMAT_NODE_ARRAY;
+  node.u.list = &list;
+  if (const int rc = mpv_set_property(mpv, name, MPV_FORMAT_NODE, &node); rc < 0) {
+    TV_LOG_WARN(log::kMpv, "set {} failed: {}", name, mpv_error_string(rc));
+  }
+}
+
 const char* end_reason(int reason) {
   switch (reason) {
     case MPV_END_FILE_REASON_EOF:
@@ -139,6 +197,9 @@ void MpvPlayer::attach(int64_t wid) {
     set_option_string(mpv, "osc", osc_enabled_.load() ? "yes" : "no");
     set_option_string(mpv, "keepaspect", "yes");
     set_option_string(mpv, "keepaspect-window", "no");
+    // Subtitles start off, even when a file marks a track as default
+    // (Jellyfin episodes often do); mpv's `j` key still turns them on.
+    set_option_string(mpv, "sid", "no");
     // Channels are direct streams (HDHomeRun, m3u8): never hand a failed
     // address to yt-dlp, which only re-requests it and delays the error ~10 s.
     set_option_string(mpv, "ytdl", "no");
@@ -154,6 +215,8 @@ void MpvPlayer::attach(int64_t wid) {
     }
 
     mpv_observe_property(mpv, 0, "fullscreen", MPV_FORMAT_FLAG);
+    mpv_observe_property(mpv, 0, "pause", MPV_FORMAT_FLAG);
+    mpv_observe_property(mpv, 0, "speed", MPV_FORMAT_DOUBLE);
     player_ = mpv;
     events_stop_ = false;
     event_thread_ = std::thread([this, mpv] {
@@ -167,6 +230,7 @@ void MpvPlayer::attach(int64_t wid) {
 }
 
 void MpvPlayer::run_events(mpv_handle* mpv) {
+  bool awaiting_restart = false;  // between file-loaded and the first frame
   while (!events_stop_) {
     mpv_event* event = mpv_wait_event(mpv, 0.2);
     if (!event) {
@@ -188,15 +252,28 @@ void MpvPlayer::run_events(mpv_handle* mpv) {
         break;
       case MPV_EVENT_FILE_LOADED:
         TV_LOG_INFO(log::kMpv, "Stream loaded");
+        // Report "loaded" once playback really starts: the start= seek runs
+        // after file-loaded, so time-pos is only meaningful from here on.
+        awaiting_restart = true;
+        break;
+      case MPV_EVENT_PLAYBACK_RESTART:
+        if (awaiting_restart) {
+          awaiting_restart = false;
+          emit_media(MediaEvent::Kind::Loaded);
+        }
         break;
       case MPV_EVENT_END_FILE:
         if (const auto* end = static_cast<mpv_event_end_file*>(event->data)) {
           if (end->reason == MPV_END_FILE_REASON_ERROR) {
             TV_LOG_WARN(log::kMpv, "Playback ended with error: {}",
                         mpv_error_string(end->error));
+            emit_media(MediaEvent::Kind::Failed, mpv_error_string(end->error));
           } else {
             TV_LOG_DEBUG(log::kMpv, "mpv event: end-file ({})",
                          end_reason(end->reason));
+            if (end->reason == MPV_END_FILE_REASON_EOF) {
+              emit_media(MediaEvent::Kind::Ended);
+            }
           }
         }
         break;
@@ -210,6 +287,24 @@ void MpvPlayer::run_events(mpv_handle* mpv) {
         TV_LOG_TRACE(log::kMpv, "mpv event: {}",
                      mpv_event_name(event->event_id));
         break;
+    }
+    if (event->event_id == MPV_EVENT_PROPERTY_CHANGE && live_) {
+      // Live TV: undo any pause or speed change that slipped past the bindings.
+      auto* prop = static_cast<mpv_event_property*>(event->data);
+      if (prop && prop->name && prop->data) {
+        if (std::strcmp(prop->name, "pause") == 0 && prop->format == MPV_FORMAT_FLAG &&
+            *static_cast<int*>(prop->data) != 0) {
+          TV_LOG_DEBUG(log::kMpv, "Live channel: resuming after pause");
+          int no = 0;
+          mpv_set_property_async(mpv, 0, "pause", MPV_FORMAT_FLAG, &no);
+        } else if (std::strcmp(prop->name, "speed") == 0 &&
+                   prop->format == MPV_FORMAT_DOUBLE &&
+                   *static_cast<double*>(prop->data) != 1.0) {
+          TV_LOG_DEBUG(log::kMpv, "Live channel: restoring normal speed");
+          double one = 1.0;
+          mpv_set_property_async(mpv, 0, "speed", MPV_FORMAT_DOUBLE, &one);
+        }
+      }
     }
     if (event->event_id == MPV_EVENT_PROPERTY_CHANGE) {
       auto* prop = static_cast<mpv_event_property*>(event->data);
@@ -236,15 +331,59 @@ void MpvPlayer::set_fullscreen_handler(FullscreenHandler handler) {
   on_fullscreen_ = std::move(handler);
 }
 
-void MpvPlayer::play(const std::string& url) {
+void MpvPlayer::set_media_handler(MediaHandler handler) {
+  std::lock_guard<std::mutex> lock(lock_);
+  on_media_ = std::move(handler);
+}
+
+void MpvPlayer::emit_media(MediaEvent::Kind kind, std::string message) {
+  MediaHandler handler;
+  MediaEvent event;
+  event.kind = kind;
+  event.message = std::move(message);
+  {
+    std::lock_guard<std::mutex> lock(lock_);
+    handler = on_media_;
+    event.gen = media_gen_;
+  }
+  if (handler) {
+    handler(event);
+  }
+}
+
+int MpvPlayer::play(const std::string& url, const PlayOptions& options) {
   int gen = 0;
   {
     std::lock_guard<std::mutex> lock(lock_);
     media_url_ = url;
+    media_options_ = options;
+    card_text_.reset();
+    live_ = options.live;
     ++media_gen_;
     gen = media_gen_;
   }
   submit([this, gen] { apply_media(gen); });
+  return gen;
+}
+
+int MpvPlayer::show_card(const std::string& ass_text) {
+  int gen = 0;
+  bool reload = true;
+  {
+    std::lock_guard<std::mutex> lock(lock_);
+    reload = !card_text_.has_value();
+    card_text_ = ass_text;
+    if (reload) {
+      media_url_ = kCardUrl;
+      media_options_ = PlayOptions{};
+      media_options_.live = true;
+      live_ = true;
+      ++media_gen_;
+    }
+    gen = media_gen_;
+  }
+  submit([this, gen] { apply_media(gen); });
+  return gen;
 }
 
 void MpvPlayer::stop() {
@@ -252,14 +391,95 @@ void MpvPlayer::stop() {
   {
     std::lock_guard<std::mutex> lock(lock_);
     media_url_.reset();
+    media_options_ = PlayOptions{};
+    card_text_.reset();
+    live_ = false;
     ++media_gen_;
     gen = media_gen_;
   }
   submit([this, gen] { apply_media(gen); });
 }
 
+std::string MpvPlayer::card_escape(const std::string& text) {
+  std::string out;
+  out.reserve(text.size());
+  for (const char c : text) {
+    switch (c) {
+      case '\\':
+        out.push_back('/');
+        break;
+      case '{':
+        out.push_back('(');
+        break;
+      case '}':
+        out.push_back(')');
+        break;
+      case '\n':
+      case '\r':
+        out.push_back(' ');
+        break;
+      default:
+        out.push_back(c);
+    }
+  }
+  return out;
+}
+
+void MpvPlayer::seek_to(double seconds) {
+  submit([this, seconds] {
+    mpv_handle* player = nullptr;
+    {
+      std::lock_guard<std::mutex> lock(lock_);
+      player = player_;
+    }
+    if (!player) {
+      return;
+    }
+    const std::string target = format_seconds(seconds);
+    TV_LOG_DEBUG(log::kMpv, "seek to {} s", target);
+    const char* args[] = {"seek", target.c_str(), "absolute", nullptr};
+    mpv_command_async(player, 0, args);
+  });
+}
+
+void MpvPlayer::query_position(PositionHandler done) {
+  submit([this, done = std::move(done)] {
+    mpv_handle* player = nullptr;
+    {
+      std::lock_guard<std::mutex> lock(lock_);
+      player = player_;
+    }
+    double value = 0.0;
+    if (player && mpv_get_property(player, "time-pos", MPV_FORMAT_DOUBLE, &value) >= 0) {
+      done(value);
+    } else {
+      done(std::nullopt);
+    }
+  });
+}
+
+void MpvPlayer::apply_live(mpv_handle* player, bool live) {
+  if (live == live_applied_) {
+    return;
+  }
+  live_applied_ = live;
+  TV_LOG_DEBUG(log::kMpv, "live mode {}", live ? "on" : "off");
+  if (live) {
+    const char* define[] = {"define-section", kLiveSection, kLiveBindings, "force", nullptr};
+    run_command(player, define);
+    const char* enable[] = {"enable-section", kLiveSection, nullptr};
+    run_command(player, enable);
+  } else {
+    const char* disable[] = {"disable-section", kLiveSection, nullptr};
+    run_command(player, disable);
+  }
+  apply_osc();
+}
+
 void MpvPlayer::apply_media(int gen) {
   std::optional<std::string> url;
+  PlayOptions options;
+  std::optional<std::string> card;
   mpv_handle* player = nullptr;
   {
     std::lock_guard<std::mutex> lock(lock_);
@@ -267,6 +487,8 @@ void MpvPlayer::apply_media(int gen) {
       return;
     }
     url = media_url_;
+    options = media_options_;
+    card = card_text_;
     player = player_;
   }
   if (!player) {
@@ -274,8 +496,30 @@ void MpvPlayer::apply_media(int gen) {
                  gen);
     return;
   }
+
+  // The card overlay: drawn while a card is the media, removed otherwise.
+  if (card) {
+    const char* overlay[] = {"osd-overlay", kCardOverlayId, "ass-events", card->c_str(),
+                             "1280", "720", nullptr};
+    run_command(player, overlay);
+    if (card_loaded_) {
+      return;  // text update only; the black background keeps playing
+    }
+  } else if (card_loaded_ || !url) {
+    const char* clear[] = {"osd-overlay", kCardOverlayId, "none", "", nullptr};
+    run_command(player, clear);
+  }
+  card_loaded_ = card.has_value() && url.has_value();
+  apply_live(player, url.has_value() && options.live);
+
   if (url) {
-    TV_LOG_DEBUG(log::kMpv, "loadfile {} (gen {})", *url, gen);
+    // Per-media settings, always reset so nothing carries over to the next.
+    set_property_string(player, "start",
+                        options.start ? format_seconds(*options.start).c_str() : "none");
+    set_string_list(player, "http-header-fields", options.headers);
+    TV_LOG_DEBUG(log::kMpv, "loadfile {} (gen {}{}{})", *url, gen,
+                 options.start ? ", start " + format_seconds(*options.start) : "",
+                 options.live ? ", live" : "");
     const char* args[] = {"loadfile", url->c_str(), "replace", nullptr};
     if (const int rc = mpv_command_async(player, 0, args); rc < 0) {
       TV_LOG_WARN(log::kMpv, "mpv async loadfile failed ({}); trying sync",
@@ -284,6 +528,7 @@ void MpvPlayer::apply_media(int gen) {
     }
   } else {
     TV_LOG_DEBUG(log::kMpv, "stop (gen {})", gen);
+    set_string_list(player, "http-header-fields", {});
     const char* args[] = {"stop", nullptr};
     if (const int rc = mpv_command_async(player, 0, args); rc < 0) {
       TV_LOG_WARN(log::kMpv, "mpv async stop failed ({}); trying sync",
@@ -354,7 +599,8 @@ void MpvPlayer::apply_osc() {
     return;
   }
   set_property_string(player, "osc", osc_enabled ? "yes" : "no");
-  if (osc_enabled) {
+  // Live channels hide the OSC: its seek bar would allow scrubbing.
+  if (osc_enabled && !live_) {
     const char* args[] = {"script-message", "osc-visibility", "auto", "no-osd",
                           nullptr};
     mpv_command(player, args);

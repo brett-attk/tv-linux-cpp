@@ -184,6 +184,30 @@ NowNext GuideController::lookup(const std::string& url, std::int64_t now) const 
   return now_next(programs->second, now);
 }
 
+std::vector<GuideProgram> GuideController::programs(const std::string& url,
+                                                    std::int64_t from,
+                                                    std::int64_t to) const {
+  std::vector<GuideProgram> out;
+  const auto ref = parse_stream_url(url);
+  if (!ref) {
+    return out;
+  }
+  const auto device = guides_.find(ref->device_base);
+  if (device == guides_.end()) {
+    return out;
+  }
+  const auto list = device->second.find(ref->guide_number);
+  if (list == device->second.end()) {
+    return out;
+  }
+  for (const auto& program : list->second) {
+    if (program.end > from && program.start < to) {
+      out.push_back(program);
+    }
+  }
+  return out;
+}
+
 void GuideController::apply() {
   const std::int64_t now = deps_.clock();
   if (deps_.show_channel) {

@@ -1,5 +1,7 @@
 #include "view/channel_list.hpp"
 
+#include "view/glyphs.hpp"
+
 #include <algorithm>
 #include <cmath>
 
@@ -12,6 +14,10 @@ constexpr int kBtnSize = 28;
 constexpr int kHeartSize = 16;
 constexpr double kDotDiameter = 6.75;  // drawn size
 constexpr int kDotBox = 7;              // widget size (whole pixels)
+// The leftmost column: a signal dot, or the TV icon on virtual channels. Wide
+// enough for the icon; dots are centred in it, so both have equal space on
+// their left and right, and channel names line up on every row.
+constexpr int kMarkColumn = 15;
 // The row's left margin; the same gap is kept to the right of the dot.
 constexpr int kRowMarginStart = 8;
 constexpr int kRowSpacing = 4;
@@ -38,7 +44,78 @@ class Divider : public Gtk::DrawingArea {
     return true;
   }
 };
+
+/**
+ * Group title row ("Virtual", "Over the Air"): small bold dimmed text on a
+ * faint band, with hairlines above (except at the top) and below.
+ */
+class SectionHeader : public Gtk::Label {
+ public:
+  static constexpr double kBandTint = 0.05;
+
+  SectionHeader(const std::string& title, bool first) : title_(title), first_(first) {
+    set_markup("<small><b>" + Glib::Markup::escape_text(title) + "</b></small>");
+    set_xalign(0.0f);
+    set_margin_start(0);
+    set_hexpand(true);
+    get_style_context()->add_class("dim-label");
+    set_padding(kRowMarginStart + 2, 4);
+  }
+  const std::string& title() const { return title_; }
+  bool first() const { return first_; }
+
+ protected:
+  bool on_draw(const Cairo::RefPtr<Cairo::Context>& cr) override {
+    auto ctx = get_style_context();
+    const Gdk::RGBA fg = ctx->get_color(ctx->get_state());
+    const double w = get_allocated_width(), h = get_allocated_height();
+    auto fill = [&](double alpha, double y, double height) {
+      cr->set_source_rgba(fg.get_red(), fg.get_green(), fg.get_blue(), alpha);
+      cr->rectangle(0, y, w, height);
+      cr->fill();
+    };
+    // The label is dimmed (dim-label), so its colour already carries that
+    // alpha; these use fixed alphas of the plain colour instead.
+    fill(kBandTint, 0, h);
+    if (!first_) {
+      fill(kDividerAlpha, 0, 1);
+    }
+    fill(kDividerAlpha, h - 1, 1);
+    return Gtk::Label::on_draw(cr);
+  }
+
+ private:
+  std::string title_;
+  bool first_;
+};
+
 constexpr double kScanSignalOpacity = 0.8;
+
+/**
+ * The "virtual channel" mark: a small TV set with rabbit-ear antennas, drawn
+ * in the text colour so it follows light and dark themes.
+ */
+class VirtualIcon : public Gtk::DrawingArea {
+ public:
+  VirtualIcon() {
+    set_size_request(kMarkColumn, kMarkColumn);
+    // Same spacing as SignalDot: equal gaps left and right of the column.
+    set_margin_end(kRowMarginStart - kRowSpacing);
+    set_valign(Gtk::ALIGN_CENTER);
+    set_tooltip_text("Virtual channel (Jellyfin)");
+  }
+
+ protected:
+  bool on_draw(const Cairo::RefPtr<Cairo::Context>& cr) override {
+    auto ctx = get_style_context();
+    const Gdk::RGBA fg = ctx->get_color(ctx->get_state());
+    cr->set_source_rgba(fg.get_red(), fg.get_green(), fg.get_blue(), fg.get_alpha() * 0.8);
+    const double w = get_allocated_width();
+    const double h = get_allocated_height();
+    draw_tv_glyph(cr, (w - 15.0) / 2.0, (h - 15.0) / 2.0);
+    return true;
+  }
+};
 
 /**
  * The theme pads list rows (Yaru: 2px), which would add to the space left of
@@ -64,7 +141,7 @@ void balance_left_gap(Gtk::ListBoxRow* row) {
 class SignalDot : public Gtk::DrawingArea {
  public:
   SignalDot() {
-    set_size_request(kDotBox, kDotBox);
+    set_size_request(kMarkColumn, kDotBox);
     // Row spacing plus this margin equals the row's left margin.
     set_margin_end(kRowMarginStart - kRowSpacing);
     set_valign(Gtk::ALIGN_CENTER);
@@ -140,15 +217,27 @@ ChannelListPane::ChannelListPane(PlayHandler on_play, StopHandler on_stop,
   scrolled->set_shadow_type(Gtk::SHADOW_IN);
 
   list_box_.set_selection_mode(Gtk::SELECTION_SINGLE);
-  // Faint 1px line above every row but the first.
-  list_box_.set_header_func([](Gtk::ListBoxRow* row, Gtk::ListBoxRow* before) {
-    if (!before) {
-      if (row->get_header()) {
-        row->unset_header();
+  // A title row at the start of each group (virtual channels are always
+  // listed first), and a faint 1px line between the other rows.
+  list_box_.set_header_func([this](Gtk::ListBoxRow* row, Gtk::ListBoxRow* before) {
+    auto is_virtual_row = [this](Gtk::ListBoxRow* r) {
+      const auto it = rows_.find(r);
+      return it != rows_.end() && it->second.virtual_channel;
+    };
+    const bool starts_group = !before || is_virtual_row(before) != is_virtual_row(row);
+    if (starts_group) {
+      const std::string title = is_virtual_row(row) ? "Virtual" : "Over the Air";
+      const bool first = before == nullptr;
+      if (auto* current = dynamic_cast<SectionHeader*>(row->get_header());
+          current && current->title() == title && current->first() == first) {
+        return;
       }
+      auto* header = Gtk::manage(new SectionHeader(title, first));
+      header->show();
+      row->set_header(*header);
       return;
     }
-    if (row->get_header()) {
+    if (dynamic_cast<Divider*>(row->get_header())) {
       return;
     }
     auto* divider = Gtk::manage(new Divider());
@@ -198,6 +287,7 @@ void ChannelListPane::reload(const std::vector<Channel>& channels,
       selected = row;
     }
   }
+  list_box_.invalidate_headers();  // group titles depend on both neighbours
   list_box_.show_all();
   if (selected) {
     list_box_.select_row(*selected);
@@ -239,9 +329,15 @@ Gtk::ListBoxRow* ChannelListPane::make_row(const Channel& channel) {
   box->set_margin_top(4);
   box->set_margin_bottom(4);
 
-  // Signal dot, leftmost so dots line up; its space is always reserved.
-  auto* signal = Gtk::manage(new SignalDot());
-  box->pack_start(*signal, Gtk::PACK_SHRINK);
+  // Leftmost column, so marks line up: the TV icon for virtual channels,
+  // otherwise the signal dot (its space is always reserved).
+  SignalDot* signal = nullptr;
+  if (is_virtual(channel)) {
+    box->pack_start(*Gtk::manage(new VirtualIcon()), Gtk::PACK_SHRINK);
+  } else {
+    signal = Gtk::manage(new SignalDot());
+    box->pack_start(*signal, Gtk::PACK_SHRINK);
+  }
 
   if (channel.favorite) {
     auto* heart = Gtk::manage(
@@ -292,7 +388,8 @@ Gtk::ListBoxRow* ChannelListPane::make_row(const Channel& channel) {
   box->pack_end(*slot, Gtk::PACK_SHRINK);
 
   row->add(*box);
-  rows_[row] = RowMeta{channel.id, channel.favorite, play_btn, image, guide, signal};
+  rows_[row] = RowMeta{channel.id, channel.favorite, is_virtual(channel), play_btn, image,
+                       guide, signal};
   return row;
 }
 
@@ -334,10 +431,12 @@ void ChannelListPane::popup_channel_menu() {
   context_menu_ = std::make_unique<Gtk::Menu>();
   auto* row = list_box_.get_selected_row();
   bool favorite = false;
+  bool virtual_channel = false;
   if (row) {
     auto it = rows_.find(row);
     if (it != rows_.end()) {
       favorite = it->second.favorite;
+      virtual_channel = it->second.virtual_channel;
     }
   }
 
@@ -350,13 +449,26 @@ void ChannelListPane::popup_channel_menu() {
   });
   context_menu_->append(*fav_item);
 
-  auto* edit_item = Gtk::manage(new Gtk::MenuItem("Edit"));
+  auto* edit_item = Gtk::manage(new Gtk::MenuItem(virtual_channel ? "Edit…" : "Edit"));
   edit_item->signal_activate().connect([this] {
     if (on_edit_) {
       on_edit_();
     }
   });
   context_menu_->append(*edit_item);
+
+  if (virtual_channel && on_rebuild_) {
+    auto* rebuild_item = Gtk::manage(new Gtk::MenuItem("Rebuild Schedule"));
+    rebuild_item->set_tooltip_text(
+        "Check Jellyfin for new or removed items and plan everything after the "
+        "current program again");
+    rebuild_item->signal_activate().connect([this] {
+      if (on_rebuild_) {
+        on_rebuild_();
+      }
+    });
+    context_menu_->append(*rebuild_item);
+  }
 
   auto* remove_item = Gtk::manage(new Gtk::MenuItem("Remove"));
   remove_item->signal_activate().connect([this] {
