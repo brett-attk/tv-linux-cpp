@@ -1,9 +1,16 @@
 cmake_minimum_required(VERSION 3.16)
 
 # Single source of truth for the app version (also shown in Settings → About).
-file(READ "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" TV_CPP_VERSION_FILE)
-string(STRIP "${TV_CPP_VERSION_FILE}" TV_CPP_VERSION_FILE)
-project(tv-cpp VERSION ${TV_CPP_VERSION_FILE} LANGUAGES CXX)
+# VERSION is MAJOR.MINOR.PATCH with an optional pre-release suffix, e.g.
+# 0.2.0-beta.1. CMake's project() takes only the numbers; the app gets it all.
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" TV_CPP_VERSION_FULL)
+string(STRIP "${TV_CPP_VERSION_FULL}" TV_CPP_VERSION_FULL)
+if(NOT TV_CPP_VERSION_FULL MATCHES "^([0-9]+\\.[0-9]+\\.[0-9]+)(-[0-9A-Za-z.]+)?$")
+  message(FATAL_ERROR
+    "VERSION must be MAJOR.MINOR.PATCH[-prerelease] (e.g. 0.2.0-beta.1), got '${TV_CPP_VERSION_FULL}'")
+endif()
+set(TV_CPP_VERSION_NUMERIC "${CMAKE_MATCH_1}")
+project(tv-cpp VERSION ${TV_CPP_VERSION_NUMERIC} LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -62,7 +69,7 @@ add_library(tv_core STATIC
 target_include_directories(tv_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(tv_core PUBLIC nlohmann_json::nlohmann_json PkgConfig::CURL
                                      spdlog::spdlog)
-target_compile_definitions(tv_core PUBLIC TV_CPP_VERSION="${PROJECT_VERSION}")
+target_compile_definitions(tv_core PUBLIC TV_CPP_VERSION="${TV_CPP_VERSION_FULL}")
 
 # Background work, UI-thread watchdog and the guide/signal controllers. Needs
 # only glibmm (no GTK), so tests can drive them with a plain GLib main loop.
@@ -107,7 +114,7 @@ target_link_libraries(tv-cpp PRIVATE tv_core tv_async tv_player PkgConfig::GTKMM
 find_package(X11 REQUIRED)
 target_link_libraries(tv-cpp PRIVATE X11::X11)
 target_compile_definitions(tv-cpp PRIVATE
-  TV_CPP_VERSION="${PROJECT_VERSION}"
+  TV_CPP_VERSION="${TV_CPP_VERSION_FULL}"
   TV_CPP_ICON_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data/icons"
 )
 install(TARGETS tv-cpp RUNTIME DESTINATION bin)

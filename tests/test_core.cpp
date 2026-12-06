@@ -5,6 +5,7 @@
 #include "util/apply_if_open.hpp"
 
 #include <filesystem>
+#include <cctype>
 #include <fstream>
 #include <system_error>
 
@@ -416,4 +417,19 @@ TEST_CASE("channel store save reports an unwritable location", "[store]") {
   REQUIRE_THROWS_AS(store.add("A", "http://h/a"), std::system_error);
   REQUIRE(store.list().empty());
   fs::remove_all(tmp);
+}
+
+TEST_CASE("the built version matches the VERSION file", "[version]") {
+  std::ifstream in(std::string(TV_CPP_SOURCE_DIR) + "/VERSION");
+  REQUIRE(in);
+  std::string version;
+  std::getline(in, version);
+  while (!version.empty() && std::isspace(static_cast<unsigned char>(version.back()))) {
+    version.pop_back();
+  }
+  REQUIRE(version == TV_CPP_VERSION);
+  // It goes into a quoted HTTP header value (Jellyfin's Version="..."): keep it plain.
+  for (const char c : version) {
+    REQUIRE((std::isalnum(static_cast<unsigned char>(c)) || c == '.' || c == '-'));
+  }
 }

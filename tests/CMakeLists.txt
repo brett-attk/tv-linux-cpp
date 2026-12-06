@@ -13,6 +13,7 @@ add_executable(tv_core_tests
   test_virtual_card.cpp)
 target_link_libraries(tv_core_tests PRIVATE tv_core tv_async tv_player Catch2::Catch2WithMain)
 target_include_directories(tv_core_tests PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_compile_definitions(tv_core_tests PRIVATE TV_CPP_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 find_package(X11 REQUIRED)
 target_link_libraries(tv_core_tests PRIVATE X11::X11)
 
