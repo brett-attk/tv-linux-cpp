@@ -9,6 +9,25 @@ https://github.com/brett-attk/tv-linux-cpp
 
 Licensed under the [MIT License](LICENSE).
 
+## System requirements
+
+- **Operating system:** Linux. The setup steps below are for Debian/Ubuntu;
+  other distributions work if they provide the same libraries.
+- **Desktop session:** X11, or Wayland with XWayland. The app runs as an
+  X11 window (`./run.sh` sets `GDK_BACKEND=x11`) so mpv can draw video
+  inside it. Wayland without XWayland shows no picture.
+- **Libraries:** GTK 3 (gtkmm 3.0), libmpv, libcurl, nlohmann-json 3.2 or
+  newer, and spdlog 1.12 or newer (optional: if it is missing, CMake
+  downloads it, which needs internet access during the build).
+- **Build tools:** CMake 3.16 or newer, a C++17 compiler (g++ or clang),
+  and pkg-config.
+- **Sources (at least one):**
+  - live TV: an HDHomeRun (or compatible) tuner on your local network;
+  - virtual channels: a [Jellyfin](https://jellyfin.org) server;
+  - music channels: a [Navidrome](https://www.navidrome.org) server.
+- **Optional, for tests:** `xvfb` and `ffmpeg` for the UI and smoke tests,
+  and `clang` for the thread-sanitizer build (see [Tests and checks](#tests-and-checks)).
+
 ## Features
 
 - Left pane: channel list with friendly names; right-click for Favorite / Edit / Remove
