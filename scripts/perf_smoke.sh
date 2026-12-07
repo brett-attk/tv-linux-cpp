@@ -148,8 +148,10 @@ rss_kb() {
   awk '/VmRSS:/ {print $2; exit}' "/proc/${pid}/status" 2>/dev/null || echo 0
 }
 
-sleep 0.5
-IDLE_RSS_KB="$(rss_kb "$TV_PID")"
+# Idle: what the app reports at PERF_READY, before it tunes the perf channel.
+# Sampling from here afterwards would race the stream opening.
+IDLE_RSS_KB="$(grep '^PERF_READY ' "${APP_LOG}" | tail -1 | sed -n 's/.*rss_kb=\([0-9][0-9]*\).*/\1/p')"
+[[ -n "$IDLE_RSS_KB" ]] || die "PERF_READY did not report rss_kb"
 echo "perf_smoke: launch_ms=${LAUNCH_MS} idle_rss_kb=${IDLE_RSS_KB} tv_pid=${TV_PID}"
 
 # Collect PERF_MPV samples during playback.

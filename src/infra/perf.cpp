@@ -27,6 +27,23 @@ sigc::connection g_metrics_conn;
 MpvPlayer* g_player = nullptr;
 UiWatchdog* g_watchdog = nullptr;
 
+/** This process's resident memory in KiB (VmRSS), or 0 if unreadable. */
+long long resident_kb() {
+  std::FILE* status = std::fopen("/proc/self/status", "r");
+  if (!status) {
+    return 0;
+  }
+  long long kb = 0;
+  char line[256];
+  while (std::fgets(line, sizeof line, status)) {
+    if (std::sscanf(line, "VmRSS: %lld", &kb) == 1) {
+      break;
+    }
+  }
+  std::fclose(status);
+  return kb;
+}
+
 bool env_truthy(const char* value) {
   if (!value || value[0] == '\0') {
     return false;
@@ -113,10 +130,13 @@ void on_player_ready(MpvPlayer& player, UiWatchdog& watchdog) {
   // Ensure harness can see lines immediately when stdout is redirected.
   setvbuf(stdout, nullptr, _IOLBF, 0);
 
+  // Memory now, before the perf channel is tuned: the app's idle footprint.
   const int64_t ms = elapsed_ms();
-  std::fprintf(stdout, "PERF_READY t_ms=%lld\n", static_cast<long long>(ms));
+  const long long rss_kb = resident_kb();
+  std::fprintf(stdout, "PERF_READY t_ms=%lld rss_kb=%lld\n",
+               static_cast<long long>(ms), rss_kb);
   std::fflush(stdout);
-  TV_LOG_INFO(log::kPerf, "PERF_READY t_ms={}", ms);
+  TV_LOG_INFO(log::kPerf, "PERF_READY t_ms={} rss_kb={}", ms, rss_kb);
 
   if (g_metrics_conn) {
     g_metrics_conn.disconnect();

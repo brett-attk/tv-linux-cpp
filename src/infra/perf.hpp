@@ -28,7 +28,8 @@ int64_t elapsed_ms();
 std::string channel_url();
 
 /**
- * Emit PERF_READY to stdout and start a 1 Hz timer while enabled that prints
+ * Emit PERF_READY (launch time, and resident memory before anything is tuned)
+ * to stdout and start a 1 Hz timer while enabled that prints
  * PERF_MPV (frame rate, dropped frames; read on the player worker) and
  * PERF_STALL (the UI thread's worst hitch since playback began, and how many
  * heartbeats ran later than the watchdog's budget). Safe to call once after
