@@ -151,9 +151,6 @@ Gtk::MenuBar* MainWindow::build_menu_bar() {
   add("Refresh Guide and Signal Data",
       "Download the TV guide and read signal levels from the HDHomeRun now",
       &MainPresenter::refresh_channel_data);
-  separator();
-
-  add("About", nullptr, &MainPresenter::show_about_dialog);
 
   auto* view_menu = Gtk::manage(new Gtk::Menu());
   auto* view_root = Gtk::manage(new Gtk::MenuItem("View"));
@@ -167,8 +164,21 @@ Gtk::MenuBar* MainWindow::build_menu_bar() {
   });
   view_menu->append(*guide_item);
 
+  auto* help_menu = Gtk::manage(new Gtk::Menu());
+  auto* help_root = Gtk::manage(new Gtk::MenuItem("Help"));
+  help_root->set_submenu(*help_menu);
+  auto* about_item = Gtk::manage(new Gtk::MenuItem("About…"));
+  about_item->set_tooltip_text("Version, license and the project's home page");
+  about_item->signal_activate().connect([this] {
+    if (presenter_) {
+      presenter_->show_about_dialog();
+    }
+  });
+  help_menu->append(*about_item);
+
   menu_bar_.append(*settings_root);
   menu_bar_.append(*view_root);
+  menu_bar_.append(*help_root);
   return &menu_bar_;
 }
 

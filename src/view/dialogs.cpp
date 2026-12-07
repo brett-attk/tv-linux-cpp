@@ -4,6 +4,9 @@
 #include "app.hpp"
 #include "infra/app_icon.hpp"
 
+#include <curl/curl.h>
+#include <mpv/client.h>
+
 #include <cctype>
 #include <functional>
 #include <regex>
@@ -105,8 +108,8 @@ bool confirm_remove(Gtk::Window& parent, const std::string& channel_name) {
 }
 
 void show_about(Gtk::Window& parent) {
-  static constexpr const char* kRepoUrl =
-      "https://github.com/brett-attk/tv-linux-cpp";
+  static constexpr const char* kRepoUrl = "https://github.com/brett-attk/tv-linux-cpp";
+  static constexpr const char* kIssuesUrl = "https://github.com/brett-attk/tv-linux-cpp/issues";
 
   Gtk::AboutDialog dialog;
   dialog.set_transient_for(parent);
@@ -117,19 +120,66 @@ void show_about(Gtk::Window& parent) {
 #endif
   dialog.set_version(TV_CPP_VERSION);
   dialog.set_comments(
-      Glib::ustring(
-          "GTK television front-end with embedded mpv playback.\n"
-          "Source and releases: ") +
-      kRepoUrl);
+      "Watch live TV from an HDHomeRun tuner, and schedule your own channels "
+      "from Jellyfin and Navidrome.");
   dialog.set_website(kRepoUrl);
-  dialog.set_website_label("github.com/brett-attk/tv-linux-cpp");
+  dialog.set_website_label("Project on GitHub");
+  dialog.set_copyright("Copyright © 2026");
   dialog.set_license_type(Gtk::LICENSE_MIT_X11);
-  dialog.set_copyright("Licensed under the MIT License");
   if (auto icon = load_app_icon(128)) {
     dialog.set_logo(icon);
   } else {
     dialog.set_logo_icon_name("tv-cpp");
   }
+
+  // The versions it runs with: what a bug report needs, under Credits.
+  const unsigned long mpv_api = mpv_client_api_version();
+  const curl_version_info_data* curl = curl_version_info(CURLVERSION_NOW);
+  dialog.add_credit_section(
+      "Built with",
+      {Glib::ustring::compose("GTK %1.%2.%3 https://www.gtk.org", gtk_get_major_version(),
+                              gtk_get_minor_version(), gtk_get_micro_version()),
+       Glib::ustring::compose("libmpv (client API %1.%2) https://mpv.io", mpv_api >> 16,
+                              mpv_api & 0xffff),
+       Glib::ustring::compose("libcurl %1 https://curl.se", curl ? curl->version : "?")});
+
+  // A second link, for problems: right under the website link where GTK's
+  // layout allows, else at the bottom of the dialog.
+  auto* report = Gtk::manage(new Gtk::LinkButton(kIssuesUrl, "Report an issue"));
+  report->set_halign(Gtk::ALIGN_CENTER);
+  report->set_relief(Gtk::RELIEF_NONE);
+  report->show();
+  bool placed = false;
+  std::function<void(Gtk::Widget&)> place = [&](Gtk::Widget& widget) {
+    if (placed) {
+      return;
+    }
+    auto* label = dynamic_cast<Gtk::Label*>(&widget);
+    auto* box = label ? dynamic_cast<Gtk::Box*>(label->get_parent()) : nullptr;
+    if (box && label->get_label().find(kRepoUrl) != Glib::ustring::npos) {
+      box->pack_start(*report, Gtk::PACK_SHRINK);
+      int position = 0;
+      for (auto* child : box->get_children()) {
+        if (child == label) {
+          break;
+        }
+        ++position;
+      }
+      box->reorder_child(*report, position + 1);
+      placed = true;
+      return;
+    }
+    if (auto* container = dynamic_cast<Gtk::Container*>(&widget)) {
+      for (auto* child : container->get_children()) {
+        place(*child);
+      }
+    }
+  };
+  place(dialog);
+  if (!placed) {
+    dialog.get_content_area()->pack_start(*report, Gtk::PACK_SHRINK);
+  }
+
   polish_about_dialog(dialog);
   dialog.run();
 }

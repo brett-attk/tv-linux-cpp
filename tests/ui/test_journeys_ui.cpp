@@ -8,6 +8,7 @@
 #include "model/settings.hpp"
 #include "view/main_window.hpp"
 
+#include <algorithm>
 #include <cstdlib>
 #include <fstream>
 #include <memory>
@@ -92,9 +93,20 @@ struct App {
     }
     return nullptr;
   }
-  std::vector<std::string> settings_menu() {
+  std::vector<std::string> settings_menu() { return menu("Settings"); }
+  std::vector<std::string> help_menu() { return menu("Help"); }
+  /** The labels in the menu bar, left to right. */
+  std::vector<std::string> menu_bar() {
     std::vector<std::string> out;
-    auto* root = menu_item("Settings");
+    for (auto* child : window->menu_bar().get_children()) {
+      out.push_back(ui::plain(dynamic_cast<Gtk::MenuItem*>(child)->get_label()));
+    }
+    return out;
+  }
+  /** The items of the menu bar's menu `title`, separators as "---". */
+  std::vector<std::string> menu(const std::string& title) {
+    std::vector<std::string> out;
+    auto* root = menu_item(title);
     REQUIRE(root != nullptr);
     for (auto* child : root->get_submenu()->get_children()) {
       if (auto* item = dynamic_cast<Gtk::MenuItem*>(child)) {
@@ -177,12 +189,14 @@ struct App {
 
 }  // namespace
 
-TEST_CASE("first start: an empty list and the Settings menu", "[ui][journey]") {
+TEST_CASE("first start: an empty list and the menus", "[ui][journey]") {
   App app;
   REQUIRE(app.list().get_children().empty());
+  REQUIRE(app.menu_bar() == std::vector<std::string>{"Settings", "View", "Help"});
   REQUIRE(app.settings_menu() ==
           std::vector<std::string>{"Manage Connections…", "---", "Add Virtual Channel…", "---",
-                                   "Refresh Guide and Signal Data", "---", "About"});
+                                   "Refresh Guide and Signal Data"});
+  REQUIRE(app.help_menu() == std::vector<std::string>{"About…"});
   REQUIRE(app.now_playing() == "Nothing playing");
 }
 
@@ -357,17 +371,35 @@ TEST_CASE("keyboard: volume, mute, TV guide and fullscreen", "[ui][journey]") {
   REQUIRE(ui::wait_for([&] { return app.window->channels().get_visible(); }));
 }
 
-TEST_CASE("Settings menu: refresh the guide and About", "[ui][journey]") {
+TEST_CASE("Settings menu: refresh the guide", "[ui][journey]") {
   test::LogCapture logs;
   App app;
   app.add_tuner_channels({0});
   app.menu_item("Refresh Guide and Signal Data")->activate();
   ui::pump(100ms);
+  REQUIRE(app.window->get_visible());
+}
+
+TEST_CASE("Help → About…: name, version, license and links", "[ui][journey]") {
+  App app;
   std::string about;
-  ui::with_dialog([&] { app.menu_item("About")->activate(); },
+  std::vector<std::string> links;
+  ui::with_dialog([&] { app.menu_item("About…")->activate(); },
                   [&](Gtk::Dialog& d) {
                     about = ui::text_of(d);
+                    if (auto* a = dynamic_cast<Gtk::AboutDialog*>(&d)) {
+                      links.push_back(a->get_website());  // GTK shows it as a label link
+                    }
+                    for (auto* link : ui::all<Gtk::LinkButton>(d)) {
+                      links.push_back(link->get_uri());
+                    }
                     d.response(Gtk::RESPONSE_CLOSE);
                   });
   REQUIRE(about.find("Bun-Bun TV App") != std::string::npos);
+  REQUIRE(about.find(TV_CPP_VERSION) != std::string::npos);
+  REQUIRE(about.find("Copyright © 2026") != std::string::npos);
+  REQUIRE(std::find(links.begin(), links.end(), "https://github.com/brett-attk/tv-linux-cpp") !=
+          links.end());
+  REQUIRE(std::find(links.begin(), links.end(),
+                    "https://github.com/brett-attk/tv-linux-cpp/issues") != links.end());
 }
