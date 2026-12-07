@@ -103,7 +103,7 @@ promoting lines to `info`.
 
 ```bash
 scripts/check_all.sh --quick   # build (warnings are errors), every test, perf
-scripts/check_all.sh           # also sanitizers and coverage floors
+scripts/check_all.sh           # also sanitizers, coverage floors and a Release build
 ```
 
 - **Unit tests** (`tests/*.cpp`, `tv_core_tests`): model and infra behaviour,
@@ -127,6 +127,9 @@ Gates:
   `build-tsan/` (TSan with clang) and fails on any report. Suppressions in
   `scripts/sanitizers/` cover system and media libraries only.
 - Coverage: `scripts/coverage.sh --min 80 --min-core 85 --min-ui 75`.
+- Release build: the full run also builds `build-release/` as Release with
+  warnings as errors and runs every test there. Optimised builds raise
+  warnings a Debug build does not (for example `-Wnull-dereference`).
 - Test waits stretch with `TV_CPP_TEST_TIME_SCALE` (the sanitizer runs set it).
 
 ## Static analysis
@@ -169,3 +172,15 @@ Override thresholds with env vars if needed: `PERF_MAX_LAUNCH_MS`,
 2. Ensure `scripts/check_all.sh --quick` passes (the full run for changes
    to threading, saving or start-up)
 3. Do not commit `build/`, IDE files, or local config under `~/.config/tv-cpp/`
+
+## Making a release
+
+Before creating a GitHub release:
+
+1. Run the full `scripts/check_all.sh` (not `--quick`) on the commit to be
+   released. It must include a passing **release build** step: a Release
+   build with warnings as errors and every test run against it. Do not
+   release if any step fails.
+2. Update [`VERSION`](VERSION) and commit it.
+3. Tag the commit (`git tag v<version>`), push the tag, and create the
+   GitHub release from it.

@@ -65,14 +65,18 @@ SignalByNumber parse_tuner_status(const nlohmann::json& payload) {
     if (!tuner.is_object()) {
       continue;
     }
-    const auto number = tuner.find("VctNumber");
+    // get_ptr is null unless VctNumber is a string; reading it through a
+    // pointer (rather than get<std::string>() on the iterator) also keeps
+    // GCC's -Wnull-dereference quiet in optimised builds.
+    const auto it = tuner.find("VctNumber");
+    const std::string* number =
+        it == tuner.end() ? nullptr : it->get_ptr<const std::string*>();
     const auto strength = percent(tuner, "SignalStrengthPercent");
     const auto quality = percent(tuner, "SignalQualityPercent");
-    if (number == tuner.end() || !number->is_string() ||
-        number->get<std::string>().empty() || !strength || !quality) {
+    if (number == nullptr || number->empty() || !strength || !quality) {
       continue;  // idle tuner
     }
-    out[number->get<std::string>()] = SignalReading{*strength, *quality, true};
+    out[*number] = SignalReading{*strength, *quality, true};
   }
   return out;
 }

@@ -44,3 +44,4 @@ credentials.json
 /build-coverage/
 /build-asan/
 /build-tsan/
+/build-release/
