@@ -31,8 +31,23 @@ find "$BUILD" -name '*.gcda' -delete
 
 OUT="$BUILD/gcov-json"
 rm -rf "$OUT" && mkdir -p "$OUT"
-# Every object file, run or not: gcov reports never-run code as 0 hits.
-find "$BUILD" -path "$BUILD/_deps" -prune -o -name '*.gcno' -print0 |
+# Every object file the current build compiles, run or not: gcov reports
+# never-run code as 0 hits. The list comes from compile_commands.json, not
+# from the directory: objects of sources a target no longer builds stay on
+# disk, and their notes describe old versions of the code.
+python3 - "$BUILD" <<'PY' |
+import json, os, sys
+build = sys.argv[1]
+for entry in json.load(open(os.path.join(build, "compile_commands.json"))):
+    # "output" is relative to the top of the build tree (CMake), not always
+    # to the entry's "directory" (it is not for targets in subdirectories).
+    for base in (build, entry["directory"]):
+        notes = os.path.splitext(os.path.join(base, entry["output"]))[0] + ".gcno"
+        if os.path.exists(notes):
+            if "/_deps/" not in notes:
+                sys.stdout.write(notes + "\0")
+            break
+PY
   (cd "$OUT" && xargs -0 gcov --json-format --preserve-paths >/dev/null 2>&1 || true)
 
 python3 - "$ROOT" "$OUT" "$MIN" "$MIN_CORE" "$MIN_UI" <<'PY'
