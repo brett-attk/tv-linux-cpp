@@ -552,7 +552,7 @@ ServerLoginPanel::State MainPresenter::navidrome_state() const {
           navidrome_auth_.user};
 }
 
-void MainPresenter::open_connections(ConnectionsDialog::Tab tab) {
+void MainPresenter::open_connections(ConnectionsDialog::Tab tab, Gtk::Window* parent) {
   HdhrPanel::Config hdhr;
   for (const auto& c : store_.list()) {
     hdhr.existing_urls.push_back(c.url);
@@ -634,8 +634,8 @@ void MainPresenter::open_connections(ConnectionsDialog::Tab tab) {
     return navidrome_state();
   };
 
-  ConnectionsDialog dialog(window_, std::move(hdhr), std::move(jellyfin), std::move(navidrome),
-                           tab);
+  ConnectionsDialog dialog(parent ? *parent : static_cast<Gtk::Window&>(window_), std::move(hdhr),
+                           std::move(jellyfin), std::move(navidrome), tab);
   dialog.run();
   dialog.hide();
 }
@@ -678,15 +678,14 @@ bool MainPresenter::ensure_signed_in(Provider kind) {
   return signed_in();
 }
 
-void MainPresenter::new_virtual_channel() { new_channel(Provider::Jellyfin); }
-
-void MainPresenter::new_music_channel() { new_channel(Provider::Navidrome); }
-
-void MainPresenter::new_channel(Provider kind) {
-  if (!ensure_signed_in(kind)) {
-    return;
-  }
-  VirtualWizard wizard(window_, virtual_->provider(kind));
+void MainPresenter::add_virtual_channel() {
+  VirtualWizard wizard(
+      window_, [this](Provider kind) { return virtual_->provider(kind); },
+      [this](Provider kind, Gtk::Window& parent) {
+        open_connections(kind == Provider::Navidrome ? ConnectionsDialog::Tab::Navidrome
+                                                     : ConnectionsDialog::Tab::Jellyfin,
+                         &parent);
+      });
   const int response = wizard.run();
   wizard.hide();
   if (response != Gtk::RESPONSE_OK) {
@@ -723,7 +722,7 @@ void MainPresenter::edit_virtual_channel(const Channel& channel) {
     def.name = channel.name;
     def.seed = new_virtual_seed();
   }
-  VirtualWizard wizard(window_, virtual_->provider(kind), &def);
+  VirtualWizard wizard(window_, virtual_->provider(kind), def);
   const int response = wizard.run();
   wizard.hide();
   if (response != Gtk::RESPONSE_OK) {

@@ -41,10 +41,8 @@ class MainPresenter {
   void remove_channel();
   /** Context menu → Rebuild Schedule (virtual channels). */
   void rebuild_schedule();
-  /** Settings → New Virtual Channel… (video, from Jellyfin) */
-  void new_virtual_channel();
-  /** Settings → New Music Channel… (from Navidrome) */
-  void new_music_channel();
+  /** Settings → Add Virtual Channel…: video (Jellyfin) or music (Navidrome). */
+  void add_virtual_channel();
   /** View → TV Guide (G). */
   void show_guide();
   void show_about_dialog();
@@ -55,8 +53,8 @@ class MainPresenter {
   void fullscreen_clicked();
 
  private:
-  /** Manage Connections, opened on `tab`. */
-  void open_connections(ConnectionsDialog::Tab tab);
+  /** Manage Connections, opened on `tab` over `parent` (default: the main window). */
+  void open_connections(ConnectionsDialog::Tab tab, Gtk::Window* parent = nullptr);
   ServerLoginPanel::State jellyfin_state() const;
   ServerLoginPanel::State navidrome_state() const;
   /** Saves a sign-in (or sign-out) and hands it to the virtual channels. */
@@ -72,7 +70,6 @@ class MainPresenter {
   std::optional<Channel> selected_channel() const;
   /** Asks the user to sign in to `kind`'s server if needed; true once signed in. */
   bool ensure_signed_in(Provider kind);
-  void new_channel(Provider kind);
   void edit_virtual_channel(const Channel& channel);
   /** The channels that are not virtual (for the HDHomeRun guide and signal). */
   std::vector<Channel> stream_channels() const;

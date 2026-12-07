@@ -142,12 +142,10 @@ Gtk::MenuBar* MainWindow::build_menu_bar() {
       &MainPresenter::manage_connections);
   separator();
 
-  add("New Virtual Channel…",
-      "Make a TV-style channel that plays shows and movies from Jellyfin on a schedule",
-      &MainPresenter::new_virtual_channel);
-  add("New Music Channel…",
-      "Make a radio-style channel that plays music from Navidrome on a schedule",
-      &MainPresenter::new_music_channel);
+  add("Add Virtual Channel…",
+      "Make a TV-style channel from Jellyfin or a radio-style channel from Navidrome that "
+      "plays on a schedule",
+      &MainPresenter::add_virtual_channel);
   add("Add Channel…", "Add a channel by its stream address", &MainPresenter::add_channel);
   separator();
 

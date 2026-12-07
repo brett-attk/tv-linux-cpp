@@ -158,8 +158,7 @@ before launching.
 | Fullscreen | Fullscreen | `f` / Esc to exit |
 | Subtitles (off at start) | — | `j` cycles tracks, `v` shows/hides |
 | TV Guide | View → TV Guide | `g` (in the guide: arrows, Page Up/Down for days, Enter tunes, Esc closes) |
-| New virtual channel | Settings → New Virtual Channel… | — |
-| New music channel | Settings → New Music Channel… | — |
+| New virtual or music channel | Settings → Add Virtual Channel… | — |
 | Replan a virtual or music channel | Right-click → Rebuild Schedule | — |
 
 ### Manage Connections
@@ -172,6 +171,15 @@ connections already in use are listed first, marked **(in use)**. Picking a
 server fills in its address; you can also type one. Changes apply at once,
 so set up as many as you like, then **Close**. Come back any time to sign in
 again, sign out, add more channels or change the guide setting.
+
+### Add Virtual Channel
+
+**Settings → Add Virtual Channel…** makes both kinds of scheduled channel.
+Its first step asks for the type: **Video channel** (shows and movies from
+Jellyfin) or **Music channel** (songs from Navidrome), each with the mark the
+channel list uses for it. A type can only be picked once its server is set
+up; until then it is greyed out with a **Manage Connections…** button, and
+it becomes available as soon as you sign in there.
 
 ### HDHomeRun import
 
@@ -199,7 +207,8 @@ shows **LIVE**).
 1. **Settings → Manage Connections…** (Jellyfin tab): pick the server found
    on your network (or type its address, e.g. `192.168.1.40:8096`) and sign
    in.
-2. **Settings → New Virtual Channel…**: choose what to air (TV shows, movies, a
+2. **Settings → Add Virtual Channel…**: pick **Video channel** (the TV mark
+   the channel list shows), then choose what to air (TV shows, movies, a
    movie genre, or a collection/playlist), tick the ones you want, then
    name the channel and choose the order:
    - **Sequential**: episodes in order, shows taking turns.
@@ -240,8 +249,9 @@ progress bar, and the next three songs.
    network (your own subnet, at most 254 addresses) and asks anything that
    answers whether it is a Navidrome server, without sending credentials.
    A server behind a different port or a reverse proxy has to be typed in.
-2. **Settings → New Music Channel…**: choose playlists, artists, albums or
-   genres, tick the ones you want, then name the channel and choose:
+2. **Settings → Add Virtual Channel…**: pick **Music channel** (the
+   headphones mark), then choose playlists, artists, albums or genres, tick
+   the ones you want, then name the channel and choose:
    - **Sequential**: songs in the order listed (playlist order; albums track
      by track; an artist's albums oldest first). **Shuffle**: a random mix
      that stays the same once planned.

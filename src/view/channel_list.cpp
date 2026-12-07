@@ -1,6 +1,6 @@
 #include "view/channel_list.hpp"
 
-#include "view/glyphs.hpp"
+#include "view/channel_type_icon.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -90,40 +90,6 @@ class SectionHeader : public Gtk::Label {
 };
 
 constexpr double kScanSignalOpacity = 0.8;
-
-/**
- * The mark of a scheduled channel, drawn in the text colour so it follows
- * light and dark themes: a small TV set with rabbit-ear antennas (video,
- * Jellyfin) or headphones (music, Navidrome).
- */
-class VirtualIcon : public Gtk::DrawingArea {
- public:
-  explicit VirtualIcon(bool music) : music_(music) {
-    set_size_request(kMarkColumn, kMarkColumn);
-    // Same spacing as SignalDot: equal gaps left and right of the column.
-    set_margin_end(kRowMarginStart - kRowSpacing);
-    set_valign(Gtk::ALIGN_CENTER);
-    set_tooltip_text(music ? "Music channel (Navidrome)" : "Virtual channel (Jellyfin)");
-  }
-
- protected:
-  bool on_draw(const Cairo::RefPtr<Cairo::Context>& cr) override {
-    auto ctx = get_style_context();
-    const Gdk::RGBA fg = ctx->get_color(ctx->get_state());
-    cr->set_source_rgba(fg.get_red(), fg.get_green(), fg.get_blue(), fg.get_alpha() * 0.8);
-    const double w = get_allocated_width();
-    const double h = get_allocated_height();
-    if (music_) {
-      draw_headphones_glyph(cr, (w - 15.0) / 2.0, (h - 15.0) / 2.0);
-    } else {
-      draw_tv_glyph(cr, (w - 15.0) / 2.0, (h - 15.0) / 2.0);
-    }
-    return true;
-  }
-
- private:
-  bool music_;
-};
 
 /**
  * The theme pads list rows (Yaru: 2px), which would add to the space left of
@@ -347,7 +313,11 @@ Gtk::ListBoxRow* ChannelListPane::make_row(const Channel& channel) {
   // always reserved).
   SignalDot* signal = nullptr;
   if (is_virtual(channel)) {
-    box->pack_start(*Gtk::manage(new VirtualIcon(is_music(channel))), Gtk::PACK_SHRINK);
+    auto* mark = Gtk::manage(new ChannelTypeIcon(is_music(channel)));
+    // Same spacing as SignalDot: equal gaps left and right of the column.
+    mark->set_size_request(kMarkColumn, kMarkColumn);
+    mark->set_margin_end(kRowMarginStart - kRowSpacing);
+    box->pack_start(*mark, Gtk::PACK_SHRINK);
   } else {
     signal = Gtk::manage(new SignalDot());
     box->pack_start(*signal, Gtk::PACK_SHRINK);

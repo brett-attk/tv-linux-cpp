@@ -1,6 +1,7 @@
 #include "view/virtual_wizard.hpp"
 
 #include "infra/log.hpp"
+#include "view/channel_type_icon.hpp"
 
 #include <chrono>
 #include <algorithm>
@@ -10,7 +11,7 @@
 namespace tv {
 namespace {
 
-constexpr const char* kStepNames[] = {"What to air", "Choose", "Options", "Preview"};
+constexpr const char* kStepNames[] = {"Type", "What to air", "Choose", "Options", "Preview"};
 
 std::string lower(std::string s) {
   for (char& c : s) {
@@ -65,6 +66,11 @@ KindText kind_text(SourceKind kind, bool music) {
   return {"", ""};
 }
 
+void set_heading(Gtk::Label& heading, const std::string& title) {
+  heading.set_markup("<span size='large' weight='bold'>" + Glib::Markup::escape_text(title) +
+                     "</span>");
+}
+
 Gtk::Box* page_box(const std::string& title, const std::string& subtitle) {
   auto* box = Gtk::manage(new Gtk::Box(Gtk::ORIENTATION_VERTICAL, 8));
   box->set_margin_start(18);
@@ -85,31 +91,58 @@ Gtk::Box* page_box(const std::string& title, const std::string& subtitle) {
 
 }  // namespace
 
-VirtualWizard::VirtualWizard(Gtk::Window& parent, ProviderPtr source,
-                             const VirtualChannelDef* existing)
-    : Gtk::Dialog(std::string(existing ? "Edit " : "New ") +
-                      (source && source->kind() == Provider::Navidrome ? "Music" : "Virtual") +
-                      " Channel",
-                  parent, true),
-      source_(std::move(source)),
-      music_(source_ && source_->kind() == Provider::Navidrome),
-      kinds_(source_ ? source_->source_kinds() : std::vector<SourceKind>{}),
-      editing_(existing != nullptr),
+VirtualWizard::VirtualWizard(Gtk::Window& parent, ProviderFor provider_for,
+                             OpenConnections open_connections)
+    : Gtk::Dialog("Add Virtual Channel", parent, true),
+      provider_for_(std::move(provider_for)),
+      open_connections_(std::move(open_connections)),
       pick_title_("", Gtk::ALIGN_START),
       pick_status_("", Gtk::ALIGN_START),
       preview_summary_("", Gtk::ALIGN_START) {
-  if (existing) {
-    base_ = *existing;
-    for (const auto& s : existing->sources) {
-      selected_[s.kind].insert(s.id);
-    }
-  } else {
-    base_ = default_def(music_ ? Provider::Navidrome : Provider::Jellyfin);
-    base_.vid = new_virtual_id();
-    base_.seed = new_virtual_seed();
-  }
-  kinds_.resize(std::min<std::size_t>(kinds_.size(), kKindCount));
+  base_.vid = new_virtual_id();
+  base_.seed = new_virtual_seed();
+  first_step_ = kType;
+  build_layout();
+  refresh_types();
+  go(kType);
+}
 
+VirtualWizard::VirtualWizard(Gtk::Window& parent, ProviderPtr source,
+                             const VirtualChannelDef& existing)
+    : Gtk::Dialog(std::string("Edit ") + (existing.music() ? "Music" : "Virtual") + " Channel",
+                  parent, true),
+      editing_(true),
+      pick_title_("", Gtk::ALIGN_START),
+      pick_status_("", Gtk::ALIGN_START),
+      preview_summary_("", Gtk::ALIGN_START) {
+  first_step_ = kKind;
+  build_layout();
+  // The type is fixed: show it on the (skipped) type page and in the step list.
+  types_[existing.music() ? 1 : 0].radio.set_active(true);
+  apply_source(std::move(source));
+  base_ = existing;
+  for (const auto& s : existing.sources) {
+    selected_[s.kind].insert(s.id);
+  }
+  if (!existing.sources.empty()) {
+    const auto it = std::find(kinds_.begin(), kinds_.end(), existing.sources.front().kind);
+    if (it != kinds_.end()) {
+      kind_radios_[it - kinds_.begin()].set_active(true);
+    }
+  }
+  setting_name_ = true;
+  name_entry_.set_text(existing.name);
+  setting_name_ = false;
+  name_auto_ = false;
+  (existing.order == PlayOrder::Shuffle ? shuffle_radio_ : sequential_radio_).set_active(true);
+  break_spin_.set_value(static_cast<double>(existing.filler_seconds) / 60.0);
+  if (existing.break_every_seconds > 0) {
+    break_every_spin_.set_value(static_cast<double>(existing.break_every_seconds) / 60.0);
+  }
+  go(kKind);
+}
+
+void VirtualWizard::build_layout() {
   add_button("_Cancel", Gtk::RESPONSE_CANCEL);
   back_btn_ = add_button("_Back", kBack);
   next_btn_ = add_button("_Next", kNext);
@@ -126,72 +159,142 @@ VirtualWizard::VirtualWizard(Gtk::Window& parent, ProviderPtr source,
   auto* body = Gtk::manage(new Gtk::Box(Gtk::ORIENTATION_HORIZONTAL, 0));
   content->pack_start(*body, Gtk::PACK_EXPAND_WIDGET);
 
-  // Step list on the left.
+  // Step list on the left; the chosen type's mark follows "Type".
   auto* steps = Gtk::manage(new Gtk::Box(Gtk::ORIENTATION_VERTICAL, 10));
   steps->set_margin_end(12);
   steps->set_size_request(130, -1);
   for (int i = 0; i < kStepCount; ++i) {
+    auto* row = Gtk::manage(new Gtk::Box(Gtk::ORIENTATION_HORIZONTAL, 6));
     auto* label = Gtk::manage(new Gtk::Label("", Gtk::ALIGN_START));
     step_labels_.push_back(label);
-    steps->pack_start(*label, Gtk::PACK_SHRINK);
+    row->pack_start(*label, Gtk::PACK_SHRINK);
+    if (i == kType) {
+      step_tv_icon_ = Gtk::manage(new ChannelTypeIcon(false));
+      step_music_icon_ = Gtk::manage(new ChannelTypeIcon(true));
+      for (auto* icon : {step_tv_icon_, step_music_icon_}) {
+        icon->set_no_show_all(true);
+        row->pack_start(*icon, Gtk::PACK_SHRINK);
+      }
+    }
+    steps->pack_start(*row, Gtk::PACK_SHRINK);
   }
   body->pack_start(*steps, Gtk::PACK_SHRINK);
   body->pack_start(*Gtk::manage(new Gtk::Separator(Gtk::ORIENTATION_VERTICAL)), Gtk::PACK_SHRINK);
 
   stack_.set_transition_type(Gtk::STACK_TRANSITION_TYPE_SLIDE_LEFT_RIGHT);
   stack_.set_hexpand(true);
+  stack_.add(*build_type_page(), "type");
   stack_.add(*build_kind_page(), "kind");
   stack_.add(*build_pick_page(), "pick");
   stack_.add(*build_options_page(), "options");
   stack_.add(*build_preview_page(), "preview");
   body->pack_start(stack_, Gtk::PACK_EXPAND_WIDGET);
-
-  if (existing && !existing->sources.empty()) {
-    const auto it =
-        std::find(kinds_.begin(), kinds_.end(), existing->sources.front().kind);
-    if (it != kinds_.end()) {
-      kind_radios_[it - kinds_.begin()].set_active(true);
-    }
-    setting_name_ = true;
-    name_entry_.set_text(existing->name);
-    setting_name_ = false;
-    name_auto_ = false;
-    (existing->order == PlayOrder::Shuffle ? shuffle_radio_ : sequential_radio_).set_active(true);
-    break_spin_.set_value(static_cast<double>(existing->filler_seconds) / 60.0);
-    if (existing->break_every_seconds > 0) {
-      break_every_spin_.set_value(static_cast<double>(existing->break_every_seconds) / 60.0);
-    }
-  }
-
   show_all();
-  go(kKind);
 }
 
 VirtualWizard::~VirtualWizard() { life_->end(); }
 
 // ---- pages -----------------------------------------------------------------------
 
-Gtk::Widget* VirtualWizard::build_kind_page() {
-  auto* box = page_box(music_ ? "What should this channel play?"
-                              : "What should this channel air?",
-                       std::string("Pick where its ") + (music_ ? "music" : "programs") +
-                           " comes from. You can change this later with Edit\xe2\x80\xa6 on "
-                           "the channel.");
-  for (std::size_t i = 0; i < kinds_.size(); ++i) {
-    auto& radio = kind_radios_[i];
-    const auto text = kind_text(kinds_[i], music_);
-    radio.set_label(text.label);
-    radio.set_use_underline(true);
+Gtk::Widget* VirtualWizard::build_type_page() {
+  auto* box = page_box("What kind of channel?",
+                       "Both play on a schedule, like broadcast TV or radio. The mark next to "
+                       "each is the one the channel list shows.");
+  types_[0].provider = Provider::Jellyfin;
+  types_[1].provider = Provider::Navidrome;
+  struct Text {
+    const char* name;
+    const char* hint;
+    const char* service;
+  };
+  const Text texts[] = {
+      {"_Video channel", "Shows and movies from your Jellyfin server, like broadcast TV.",
+       "Jellyfin"},
+      {"_Music channel", "Songs from your Navidrome server, like a radio station.", "Navidrome"},
+  };
+  for (int i = 0; i < 2; ++i) {
+    auto& option = types_[i];
+    const auto& text = texts[i];
+    // Radio child: the channel list's mark, larger, then the name.
+    auto* face = Gtk::manage(new Gtk::Box(Gtk::ORIENTATION_HORIZONTAL, 8));
+    option.icon = Gtk::manage(new ChannelTypeIcon(option.provider == Provider::Navidrome, 1.6));
+    auto* name = Gtk::manage(new Gtk::Label("", Gtk::ALIGN_START));
+    name->set_markup_with_mnemonic("<b>" + std::string(text.name) + "</b>");
+    name->set_mnemonic_widget(option.radio);
+    face->pack_start(*option.icon, Gtk::PACK_SHRINK);
+    face->pack_start(*name, Gtk::PACK_SHRINK);
+    option.radio.add(*face);
     if (i > 0) {
-      radio.join_group(kind_radios_[0]);
+      option.radio.join_group(types_[0].radio);
     }
-    box->pack_start(radio, Gtk::PACK_SHRINK);
+    option.radio.signal_toggled().connect([this] { update_buttons(); });
+    if (i > 0) {
+      auto* gap = Gtk::manage(new Gtk::Box());
+      gap->set_size_request(-1, 6);
+      box->pack_start(*gap, Gtk::PACK_SHRINK);
+    }
+    box->pack_start(option.radio, Gtk::PACK_SHRINK);
+
     auto* hint = Gtk::manage(new Gtk::Label(text.hint, Gtk::ALIGN_START));
     hint->set_margin_start(26);
     hint->get_style_context()->add_class("dim-label");
     box->pack_start(*hint, Gtk::PACK_SHRINK);
+
+    // Shown while this type has no connection: why it can't be picked, and a way to fix it.
+    option.setup_row = Gtk::manage(new Gtk::Box(Gtk::ORIENTATION_HORIZONTAL, 6));
+    option.setup_row->set_margin_start(26);
+    auto* warn = Gtk::manage(new Gtk::Image());
+    warn->set_from_icon_name("dialog-warning-symbolic", Gtk::ICON_SIZE_MENU);
+    auto* message = Gtk::manage(new Gtk::Label(
+        std::string("Set up a ") + text.service + " connection first.", Gtk::ALIGN_START));
+    auto* setup = Gtk::manage(new Gtk::Button("Manage Connections\xe2\x80\xa6"));
+    setup->set_relief(Gtk::RELIEF_NONE);
+    setup->set_tooltip_text(std::string("Sign in to your ") + text.service + " server");
+    const Provider type = option.provider;
+    setup->signal_clicked().connect([this, type] {
+      if (open_connections_) {
+        open_connections_(type, *this);
+      }
+      refresh_types();
+      update_buttons();
+    });
+    option.setup_row->pack_start(*warn, Gtk::PACK_SHRINK);
+    option.setup_row->pack_start(*message, Gtk::PACK_SHRINK);
+    option.setup_row->pack_start(*setup, Gtk::PACK_SHRINK);
+    option.setup_row->set_no_show_all(true);
+    for (auto* w : std::initializer_list<Gtk::Widget*>{warn, message, setup}) {
+      w->show();
+    }
+    box->pack_start(*option.setup_row, Gtk::PACK_SHRINK);
   }
-  kind_radios_[0].set_active(true);
+  return box;
+}
+
+Gtk::Widget* VirtualWizard::build_kind_page() {
+  auto* box = page_box("", "");
+  // page_box's heading is replaced by members, which name the source.
+  box->remove(*box->get_children().front());
+  kind_heading_.set_xalign(0.0f);
+  box->pack_start(kind_heading_, Gtk::PACK_SHRINK);
+  kind_subtitle_.set_line_wrap(true);
+  kind_subtitle_.set_xalign(0.0f);
+  kind_subtitle_.get_style_context()->add_class("dim-label");
+  box->pack_start(kind_subtitle_, Gtk::PACK_SHRINK);
+  for (int i = 0; i < kKindCount; ++i) {
+    auto& radio = kind_radios_[i];
+    radio.set_use_underline(true);
+    if (i > 0) {
+      radio.join_group(kind_radios_[0]);
+    }
+    radio.set_no_show_all(true);
+    box->pack_start(radio, Gtk::PACK_SHRINK);
+    auto& hint = kind_hints_[i];
+    hint.set_xalign(0.0f);
+    hint.set_margin_start(26);
+    hint.get_style_context()->add_class("dim-label");
+    hint.set_no_show_all(true);
+    box->pack_start(hint, Gtk::PACK_SHRINK);
+  }
   return box;
 }
 
@@ -279,9 +382,7 @@ Gtk::Widget* VirtualWizard::build_options_page() {
   auto* order_label = Gtk::manage(new Gtk::Label("Order:", Gtk::ALIGN_START));
   order_label->set_valign(Gtk::ALIGN_START);
   grid->attach(*order_label, 0, 1, 1, 1);
-  sequential_radio_.set_label(music_ ? "_Sequential: songs in the order listed"
-                                      : "_Sequential: episodes in order, shows taking turns");
-  sequential_radio_.set_use_underline(true);
+  sequential_radio_.set_use_underline(true);  // label set by apply_source()
   shuffle_radio_.join_group(sequential_radio_);
   sequential_radio_.set_active(true);
   auto* orders = Gtk::manage(new Gtk::Box(Gtk::ORIENTATION_VERTICAL, 4));
@@ -296,39 +397,26 @@ Gtk::Widget* VirtualWizard::build_options_page() {
     s.set_value(value);
     s.set_halign(Gtk::ALIGN_START);
   };
-  int row = 2;
-  if (music_) {
-    grid->attach(*Gtk::manage(new Gtk::Label("Station break every:", Gtk::ALIGN_START)), 0, row,
-                 1, 1);
-    spin(break_every_spin_, 5, 180, static_cast<double>(base_.break_every_seconds) / 60.0);
-    grid->attach(break_every_spin_, 1, row, 1, 1);
-    grid->attach(*Gtk::manage(new Gtk::Label("minutes of music", Gtk::ALIGN_START)), 2, row, 1,
-                 1);
-    ++row;
+  // Music only (shown by apply_source()): minutes of songs between breaks.
+  spin(break_every_spin_, 5, 180, 30);
+  for (auto* w : std::initializer_list<Gtk::Widget*>{&break_every_label_, &break_every_spin_,
+                                                     &break_every_unit_}) {
+    w->set_no_show_all(true);
   }
-  grid->attach(*Gtk::manage(new Gtk::Label(music_ ? "Station break lasts:" : "Break between items:",
-                                           Gtk::ALIGN_START)),
-               0, row, 1, 1);
-  spin(break_spin_, 0, 30, static_cast<double>(base_.filler_seconds) / 60.0);
-  grid->attach(break_spin_, 1, row, 1, 1);
-  grid->attach(*Gtk::manage(new Gtk::Label(
-                   music_ ? "minutes (the channel's name and what plays next, 0 for none)"
-                          : "minutes (a \xe2\x80\x9c" "Coming up next\xe2\x80\x9d card)",
-                   Gtk::ALIGN_START)),
-               2, row, 1, 1);
+  grid->attach(break_every_label_, 0, 2, 1, 1);
+  grid->attach(break_every_spin_, 1, 2, 1, 1);
+  grid->attach(break_every_unit_, 2, 2, 1, 1);
+  grid->attach(break_label_, 0, 3, 1, 1);
+  spin(break_spin_, 0, 30, 5);
+  grid->attach(break_spin_, 1, 3, 1, 1);
+  grid->attach(break_unit_, 2, 3, 1, 1);
   box->pack_start(*grid, Gtk::PACK_SHRINK);
 
-  auto* note = Gtk::manage(new Gtk::Label(
-      music_ ? "Like a radio station, a music channel plays on a schedule: tuning in joins "
-               "whatever song is on, and it can't be paused or skipped."
-             : "Like broadcast TV, a virtual channel plays on a schedule: tuning in joins "
-               "whatever is on, and it can't be paused or skipped.",
-      Gtk::ALIGN_START));
-  note->set_line_wrap(true);
-  note->set_xalign(0.0f);
-  note->set_margin_top(12);
-  note->get_style_context()->add_class("dim-label");
-  box->pack_start(*note, Gtk::PACK_SHRINK);
+  options_note_.set_line_wrap(true);
+  options_note_.set_xalign(0.0f);
+  options_note_.set_margin_top(12);
+  options_note_.get_style_context()->add_class("dim-label");
+  box->pack_start(options_note_, Gtk::PACK_SHRINK);
   return box;
 }
 
@@ -349,13 +437,129 @@ Gtk::Widget* VirtualWizard::build_preview_page() {
 
 // ---- navigation ----------------------------------------------------------------------
 
+bool VirtualWizard::type_available(Provider type) const {
+  if (!provider_for_) {
+    return false;
+  }
+  const auto provider = provider_for_(type);
+  return provider && provider->signed_in();
+}
+
+Provider VirtualWizard::chosen_type() const {
+  return types_[1].radio.get_active() ? Provider::Navidrome : Provider::Jellyfin;
+}
+
+void VirtualWizard::refresh_types() {
+  bool chosen_ok = false;
+  int first_ok = -1;
+  for (int i = 0; i < 2; ++i) {
+    auto& option = types_[i];
+    const bool ok = type_available(option.provider);
+    option.radio.set_sensitive(ok);
+    option.setup_row->set_visible(!ok);
+    if (ok && first_ok < 0) {
+      first_ok = i;
+    }
+    if (ok && option.radio.get_active()) {
+      chosen_ok = true;
+    }
+  }
+  if (!chosen_ok && first_ok >= 0) {
+    types_[first_ok].radio.set_active(true);
+  }
+}
+
+void VirtualWizard::apply_source(ProviderPtr source) {
+  const bool changed = !source_ || !source || source_->kind() != source->kind();
+  source_ = std::move(source);
+  music_ = source_ && source_->kind() == Provider::Navidrome;
+  kinds_ = source_ ? source_->source_kinds() : std::vector<SourceKind>{};
+  kinds_.resize(std::min<std::size_t>(kinds_.size(), kKindCount));
+  if (changed) {
+    // Nothing chosen for the other library carries over.
+    ++source_generation_;
+    choices_.clear();
+    selected_.clear();
+    loading_.clear();
+    pool_.clear();
+    preview_key_.clear();
+    ++preview_request_;
+    preview_loading_ = false;
+    name_auto_ = true;
+    setting_name_ = true;
+    name_entry_.set_text("");
+    setting_name_ = false;
+    const auto vid = base_.vid;
+    const auto seed = base_.seed;
+    base_ = default_def(music_ ? Provider::Navidrome : Provider::Jellyfin);
+    base_.vid = vid;
+    base_.seed = seed;
+    sequential_radio_.set_active(true);
+    break_spin_.set_value(static_cast<double>(base_.filler_seconds) / 60.0);
+    if (base_.break_every_seconds > 0) {
+      break_every_spin_.set_value(static_cast<double>(base_.break_every_seconds) / 60.0);
+    }
+    if (!kinds_.empty()) {
+      kind_radios_[0].set_active(true);
+    }
+  }
+
+  // What to air.
+  set_heading(kind_heading_, music_ ? "What should this channel play?"
+                                    : "What should this channel air?");
+  kind_subtitle_.set_text(std::string("Pick where its ") + (music_ ? "music" : "programs") +
+                          " comes from. You can change this later with Edit\xe2\x80\xa6 on "
+                          "the channel.");
+  for (int i = 0; i < kKindCount; ++i) {
+    const bool used = static_cast<std::size_t>(i) < kinds_.size();
+    if (used) {
+      const auto text = kind_text(kinds_[static_cast<std::size_t>(i)], music_);
+      kind_radios_[i].set_label(text.label);
+      kind_radios_[i].set_use_underline(true);
+      kind_hints_[i].set_text(text.hint);
+    }
+    kind_radios_[i].set_visible(used);
+    kind_hints_[i].set_visible(used);
+  }
+
+  // Options.
+  sequential_radio_.set_label(music_ ? "_Sequential: songs in the order listed"
+                                     : "_Sequential: episodes in order, shows taking turns");
+  break_every_label_.set_visible(music_);
+  break_every_spin_.set_visible(music_);
+  break_every_unit_.set_visible(music_);
+  break_label_.set_text(music_ ? "Station break lasts:" : "Break between items:");
+  break_unit_.set_text(music_ ? "minutes (the channel's name and what plays next, 0 for none)"
+                              : "minutes (a \xe2\x80\x9c" "Coming up next\xe2\x80\x9d card)");
+  options_note_.set_text(
+      music_ ? "Like a radio station, a music channel plays on a schedule: tuning in joins "
+               "whatever song is on, and it can't be paused or skipped."
+             : "Like broadcast TV, a virtual channel plays on a schedule: tuning in joins "
+               "whatever is on, and it can't be paused or skipped.");
+
+  // The step list keeps the chosen type's mark in view.
+  step_tv_icon_->set_visible(source_ && !music_);
+  step_music_icon_->set_visible(source_ && music_);
+}
+
 void VirtualWizard::on_response_early(int response) {
   if (response != kBack && response != kNext) {
     return;
   }
   g_signal_stop_emission_by_name(gobj(), "response");  // keep the wizard open
   if (response == kBack) {
-    go(step_ - 1);
+    go(std::max(step_ - 1, first_step_));
+    return;
+  }
+  if (step_ == kType) {
+    const auto type = chosen_type();
+    if (!type_available(type)) {
+      refresh_types();  // signed out meanwhile
+      update_buttons();
+      return;
+    }
+    apply_source(provider_for_(type));
+    go(kKind);
     return;
   }
   if (step_ < kPreview) {
@@ -370,7 +574,7 @@ void VirtualWizard::on_response_early(int response) {
 }
 
 void VirtualWizard::go(int step) {
-  step_ = std::clamp(step, 0, kStepCount - 1);
+  step_ = std::clamp(step, first_step_, kStepCount - 1);
   stack_.set_visible_child(*stack_.get_children().at(static_cast<size_t>(step_)));
   for (int i = 0; i < kStepCount; ++i) {
     const std::string name = Glib::Markup::escape_text(kStepNames[i]);
@@ -378,7 +582,9 @@ void VirtualWizard::go(int step) {
         i == step_ ? "<b>" + std::to_string(i + 1) + ". " + name + "</b>"
                    : "<span alpha='60%'>" + std::to_string(i + 1) + ". " + name + "</span>");
   }
-  if (step_ == kPick) {
+  if (step_ == kType) {
+    refresh_types();
+  } else if (step_ == kPick) {
     load_choices();
     search_.grab_focus();
   } else if (step_ == kOptions) {
@@ -391,11 +597,13 @@ void VirtualWizard::go(int step) {
 }
 
 void VirtualWizard::update_buttons() {
-  back_btn_->set_sensitive(step_ > kKind);
+  back_btn_->set_sensitive(step_ > first_step_);
   next_btn_->set_label(step_ == kPreview ? (editing_ ? "_Save" : "_Create") : "_Next");
   next_btn_->set_use_underline(true);
   bool ok = true;
-  if (step_ == kPick) {
+  if (step_ == kType) {
+    ok = type_available(chosen_type());
+  } else if (step_ == kPick) {
     ok = !selected_sources().empty();
   } else if (step_ == kOptions) {
     ok = !Glib::ustring(name_entry_.get_text()).empty();
@@ -427,7 +635,8 @@ void VirtualWizard::load_choices() {
   loading_.insert(k);
   pick_status_.set_text("Loading " + noun + " from " + source_->service_name() +
                         "\xe2\x80\xa6");
-  bg::run("wizard-browse", [life = life_, source = source_, k, noun, this] {
+  bg::run("wizard-browse", [life = life_, source = source_, generation = source_generation_, k,
+                            noun, this] {
     std::vector<Choice> out;
     std::string error;
     const auto started = std::chrono::steady_clock::now();
@@ -445,14 +654,17 @@ void VirtualWizard::load_choices() {
                                               std::chrono::steady_clock::now() - started)
                                               .count()));
     }
-    bg::post(life, [this, k, out = std::move(out), error]() mutable {
-      on_choices(k, std::move(out), error);
+    bg::post(life, [this, generation, k, out = std::move(out), error]() mutable {
+      on_choices(generation, k, std::move(out), error);
     });
   });
 }
 
-void VirtualWizard::on_choices(SourceKind k, std::vector<Choice> choices,
+void VirtualWizard::on_choices(int generation, SourceKind k, std::vector<Choice> choices,
                                const std::string& error) {
+  if (generation != source_generation_) {
+    return;  // listed for the other library (both have genres)
+  }
   loading_.erase(k);
   if (!error.empty()) {
     if (kind() == k) {
