@@ -198,8 +198,7 @@ VirtualWizard::~VirtualWizard() { life_->end(); }
 
 Gtk::Widget* VirtualWizard::build_type_page() {
   auto* box = page_box("What kind of channel?",
-                       "Both play on a schedule, like broadcast TV or radio. The mark next to "
-                       "each is the one the channel list shows.");
+                       "Both play on a schedule, like broadcast TV or radio.");
   types_[0].provider = Provider::Jellyfin;
   types_[1].provider = Provider::Navidrome;
   struct Text {
@@ -217,6 +216,7 @@ Gtk::Widget* VirtualWizard::build_type_page() {
     const auto& text = texts[i];
     // Radio child: the channel list's mark, larger, then the name.
     auto* face = Gtk::manage(new Gtk::Box(Gtk::ORIENTATION_HORIZONTAL, 8));
+    face->set_margin_start(8);  // room between the radio's circle and the mark
     option.icon = Gtk::manage(new ChannelTypeIcon(option.provider == Provider::Navidrome, 1.6));
     auto* name = Gtk::manage(new Gtk::Label("", Gtk::ALIGN_START));
     name->set_markup_with_mnemonic("<b>" + std::string(text.name) + "</b>");
@@ -236,13 +236,13 @@ Gtk::Widget* VirtualWizard::build_type_page() {
     box->pack_start(option.radio, Gtk::PACK_SHRINK);
 
     auto* hint = Gtk::manage(new Gtk::Label(text.hint, Gtk::ALIGN_START));
-    hint->set_margin_start(26);
+    hint->set_margin_start(34);
     hint->get_style_context()->add_class("dim-label");
     box->pack_start(*hint, Gtk::PACK_SHRINK);
 
     // Shown while this type has no connection: why it can't be picked, and a way to fix it.
     option.setup_row = Gtk::manage(new Gtk::Box(Gtk::ORIENTATION_HORIZONTAL, 6));
-    option.setup_row->set_margin_start(26);
+    option.setup_row->set_margin_start(34);
     auto* warn = Gtk::manage(new Gtk::Image());
     warn->set_from_icon_name("dialog-warning-symbolic", Gtk::ICON_SIZE_MENU);
     auto* message = Gtk::manage(new Gtk::Label(
