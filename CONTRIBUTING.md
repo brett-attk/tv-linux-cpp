@@ -2,7 +2,7 @@
 
 ## Development setup
 
-Follow the [Quick start](README.md#quick-start) in the README to install
+Follow [Setup and install](README.md#setup-and-install-debianubuntu) in the README to install
 dependencies and build.
 
 ```bash
