@@ -89,6 +89,10 @@ class VirtualWizard : public Gtk::Dialog {
   Provider chosen_type() const;
   /** Switches the later pages to `source` (resets choices when its type changes). */
   void apply_source(ProviderPtr source);
+  /** Options-page texts for video or music. */
+  void apply_texts(bool music);
+  /** Fixes the page area at the size both types' texts need, so Next never resizes it. */
+  void reserve_size();
 
   void on_response_early(int response);
   void go(int step);

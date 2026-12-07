@@ -190,6 +190,7 @@ void VirtualWizard::build_layout() {
   stack_.add(*build_preview_page(), "preview");
   body->pack_start(stack_, Gtk::PACK_EXPAND_WIDGET);
   show_all();
+  reserve_size();
 }
 
 VirtualWizard::~VirtualWizard() { life_->end(); }
@@ -236,6 +237,8 @@ Gtk::Widget* VirtualWizard::build_type_page() {
     box->pack_start(option.radio, Gtk::PACK_SHRINK);
 
     auto* hint = Gtk::manage(new Gtk::Label(text.hint, Gtk::ALIGN_START));
+    hint->set_line_wrap(true);
+    hint->set_xalign(0.0f);
     hint->set_margin_start(34);
     hint->get_style_context()->add_class("dim-label");
     box->pack_start(*hint, Gtk::PACK_SHRINK);
@@ -290,6 +293,7 @@ Gtk::Widget* VirtualWizard::build_kind_page() {
     box->pack_start(radio, Gtk::PACK_SHRINK);
     auto& hint = kind_hints_[i];
     hint.set_xalign(0.0f);
+    hint.set_line_wrap(true);
     hint.set_margin_start(26);
     hint.get_style_context()->add_class("dim-label");
     hint.set_no_show_all(true);
@@ -403,6 +407,14 @@ Gtk::Widget* VirtualWizard::build_options_page() {
                                                      &break_every_unit_}) {
     w->set_no_show_all(true);
   }
+  // Texts that change with the type wrap instead of widening the window:
+  // every page counts toward its size, even while another is shown.
+  for (auto* label : {&break_every_unit_, &break_unit_}) {
+    label->set_line_wrap(true);
+    label->set_xalign(0.0f);
+    label->set_max_width_chars(36);
+    label->set_hexpand(true);
+  }
   grid->attach(break_every_label_, 0, 2, 1, 1);
   grid->attach(break_every_spin_, 1, 2, 1, 1);
   grid->attach(break_every_unit_, 2, 2, 1, 1);
@@ -505,11 +517,6 @@ void VirtualWizard::apply_source(ProviderPtr source) {
   }
 
   // What to air.
-  set_heading(kind_heading_, music_ ? "What should this channel play?"
-                                    : "What should this channel air?");
-  kind_subtitle_.set_text(std::string("Pick where its ") + (music_ ? "music" : "programs") +
-                          " comes from. You can change this later with Edit\xe2\x80\xa6 on "
-                          "the channel.");
   for (int i = 0; i < kKindCount; ++i) {
     const bool used = static_cast<std::size_t>(i) < kinds_.size();
     if (used) {
@@ -522,24 +529,50 @@ void VirtualWizard::apply_source(ProviderPtr source) {
     kind_hints_[i].set_visible(used);
   }
 
-  // Options.
-  sequential_radio_.set_label(music_ ? "_Sequential: songs in the order listed"
-                                     : "_Sequential: episodes in order, shows taking turns");
-  break_every_label_.set_visible(music_);
-  break_every_spin_.set_visible(music_);
-  break_every_unit_.set_visible(music_);
-  break_label_.set_text(music_ ? "Station break lasts:" : "Break between items:");
-  break_unit_.set_text(music_ ? "minutes (the channel's name and what plays next, 0 for none)"
-                              : "minutes (a \xe2\x80\x9c" "Coming up next\xe2\x80\x9d card)");
-  options_note_.set_text(
-      music_ ? "Like a radio station, a music channel plays on a schedule: tuning in joins "
-               "whatever song is on, and it can't be paused or skipped."
-             : "Like broadcast TV, a virtual channel plays on a schedule: tuning in joins "
-               "whatever is on, and it can't be paused or skipped.");
+  apply_texts(music_);
 
   // The step list keeps the chosen type's mark in view.
   step_tv_icon_->set_visible(source_ && !music_);
   step_music_icon_->set_visible(source_ && music_);
+}
+
+void VirtualWizard::apply_texts(bool music) {
+  set_heading(kind_heading_, music ? "What should this channel play?"
+                                   : "What should this channel air?");
+  kind_subtitle_.set_text(std::string("Pick where its ") + (music ? "music" : "programs") +
+                          " comes from. You can change this later with Edit\xe2\x80\xa6 on "
+                          "the channel.");
+  // Options.
+  sequential_radio_.set_label(music ? "_Sequential: songs in the order listed"
+                                     : "_Sequential: episodes in order, shows taking turns");
+  break_every_label_.set_visible(music);
+  break_every_spin_.set_visible(music);
+  break_every_unit_.set_visible(music);
+  break_label_.set_text(music ? "Station break lasts:" : "Break between items:");
+  break_unit_.set_text(music ? "minutes (the channel's name and what plays next, 0 for none)"
+                              : "minutes (a \xe2\x80\x9c" "Coming up next\xe2\x80\x9d card)");
+  options_note_.set_text(
+      music ? "Like a radio station, a music channel plays on a schedule: tuning in joins "
+               "whatever song is on, and it can't be paused or skipped."
+             : "Like broadcast TV, a virtual channel plays on a schedule: tuning in joins "
+               "whatever is on, and it can't be paused or skipped.");
+}
+
+void VirtualWizard::reserve_size() {
+  // Every page counts toward the window's size, even while another is
+  // shown, so texts that change with the type could widen the window when
+  // Next is pressed. Measure with both types' texts and keep the larger.
+  int width = 0;
+  int height = 0;
+  for (const bool music : {true, false}) {
+    apply_texts(music);
+    int min_w = 0, nat_w = 0, min_h = 0, nat_h = 0;
+    stack_.get_preferred_width(min_w, nat_w);
+    stack_.get_preferred_height_for_width(min_w, min_h, nat_h);
+    width = std::max(width, min_w);
+    height = std::max(height, min_h);
+  }
+  stack_.set_size_request(width, height);
 }
 
 void VirtualWizard::on_response_early(int response) {
