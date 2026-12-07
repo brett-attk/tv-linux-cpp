@@ -384,9 +384,15 @@ TEST_CASE("Help → About…: name, version, license and links", "[ui][journey]"
   App app;
   std::string about;
   std::vector<std::string> links;
+  bool has_credits = false;
   ui::with_dialog([&] { app.menu_item("About…")->activate(); },
                   [&](Gtk::Dialog& d) {
                     about = ui::text_of(d);
+                    for (auto* button : ui::all<Gtk::Button>(d)) {
+                      if (button->get_visible() && ui::plain(button->get_label()) == "Credits") {
+                        has_credits = true;
+                      }
+                    }
                     if (auto* a = dynamic_cast<Gtk::AboutDialog*>(&d)) {
                       links.push_back(a->get_website());  // GTK shows it as a label link
                     }
@@ -402,4 +408,5 @@ TEST_CASE("Help → About…: name, version, license and links", "[ui][journey]"
           links.end());
   REQUIRE(std::find(links.begin(), links.end(),
                     "https://github.com/brett-attk/tv-linux-cpp/issues") != links.end());
+  REQUIRE_FALSE(has_credits);
 }

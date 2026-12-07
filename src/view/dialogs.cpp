@@ -4,9 +4,6 @@
 #include "app.hpp"
 #include "infra/app_icon.hpp"
 
-#include <curl/curl.h>
-#include <mpv/client.h>
-
 #include <cctype>
 #include <functional>
 #include <regex>
@@ -131,17 +128,6 @@ void show_about(Gtk::Window& parent) {
   } else {
     dialog.set_logo_icon_name("tv-cpp");
   }
-
-  // The versions it runs with: what a bug report needs, under Credits.
-  const unsigned long mpv_api = mpv_client_api_version();
-  const curl_version_info_data* curl = curl_version_info(CURLVERSION_NOW);
-  dialog.add_credit_section(
-      "Built with",
-      {Glib::ustring::compose("GTK %1.%2.%3 https://www.gtk.org", gtk_get_major_version(),
-                              gtk_get_minor_version(), gtk_get_micro_version()),
-       Glib::ustring::compose("libmpv (client API %1.%2) https://mpv.io", mpv_api >> 16,
-                              mpv_api & 0xffff),
-       Glib::ustring::compose("libcurl %1 https://curl.se", curl ? curl->version : "?")});
 
   // A second link, for problems: right under the website link where GTK's
   // layout allows, else at the bottom of the dialog.
