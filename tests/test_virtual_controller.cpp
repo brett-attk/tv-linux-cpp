@@ -146,6 +146,11 @@ tv::VirtualChannelDef def(const std::string& vid = "v1") {
 
 Channel row(const std::string& vid = "v1") { return {"Sitcoms", tv::virtual_url(vid), "row1", false}; }
 
+/** Schedules are planned on a worker: wait until `vid`'s plan has landed. */
+void wait_planned(const VirtualController& ctl, const std::string& vid = "v1") {
+  REQUIRE(test::pump_until([&] { return !ctl.planning(vid); }));
+}
+
 }  // namespace
 
 TEST_CASE("tuning joins the item airing now at the scheduled offset", "[virtual][controller]") {
@@ -155,6 +160,7 @@ TEST_CASE("tuning joins the item airing now at the scheduled offset", "[virtual]
   REQUIRE(test::pump_until([&] { return ctl.ready(); }));  // files read
   ctl.set_provider(h.provider());
   ctl.create(def(), {item("a1", 1200), item("a2", 1200)});
+  wait_planned(ctl);
   ctl.set_channels({row()});
   REQUIRE(h.lines["row1"].find("Show a1") != std::string::npos);
 
@@ -175,6 +181,7 @@ TEST_CASE("breaks show a coming-up-next card, then the next item starts", "[virt
   VirtualController ctl(h.deps(false));
   ctl.set_provider(h.provider());
   ctl.create(def(), {item("a1", 1200), item("a2", 1200)});
+  wait_planned(ctl);
   ctl.set_channels({row()});
 
   h.now = kT0 + 1200 + 60;  // in the break after a1
@@ -200,6 +207,7 @@ TEST_CASE("a file that ends early leaves the break card up until its slot ends",
   VirtualController ctl(h.deps(false));
   ctl.set_provider(h.provider());
   ctl.create(def(), {item("a1", 1200), item("a2", 1200)});
+  wait_planned(ctl);
   h.now = kT0 + 10;
   ctl.tune(row());
   const int gen = h.plays.at(0).gen;
@@ -218,6 +226,7 @@ TEST_CASE("playback that drifts from the schedule is corrected", "[virtual][cont
   VirtualController ctl(h.deps(false));
   ctl.set_provider(h.provider());
   ctl.create(def(), {item("a1", 1200), item("a2", 1200)});
+  wait_planned(ctl);
   h.now = kT0 + 300;
   ctl.tune(row());
   const int gen = h.plays.at(0).gen;
@@ -244,6 +253,7 @@ TEST_CASE("failures show stand-by cards that explain the cause", "[virtual][cont
   Harness h;
   VirtualController ctl(h.deps(false));
   ctl.create(def(), {item("a1", 1200), item("a2", 1200)});
+  wait_planned(ctl);
 
   // Not signed in: no request is made.
   h.now = kT0 + 5;
@@ -276,6 +286,7 @@ TEST_CASE("channels persist, refresh their pool and can be rebuilt", "[virtual][
   {
     VirtualController ctl(h.deps());
     ctl.create(def(), {item("a1", 1200)});
+    wait_planned(ctl);
     REQUIRE(test::pump_until([&] { return tv::bg::in_flight() == 0; }));
   }
   REQUIRE(std::filesystem::exists(tv::virtual_channel_path("v1", h.dir.path())));
@@ -296,6 +307,7 @@ TEST_CASE("channels persist, refresh their pool and can be rebuilt", "[virtual][
   const auto airing = tv::entry_at(ctl.find("v1")->schedule, h.now);
   const auto airing_start = ctl.find("v1")->schedule.at(static_cast<size_t>(airing)).start;
   ctl.rebuild("v1");
+  wait_planned(ctl);
   REQUIRE(test::pump_until([&] { return ctl.find("v1")->pool.size() == 3; }));
   const auto& sched = ctl.find("v1")->schedule;
   REQUIRE(sched.at(static_cast<size_t>(tv::entry_at(sched, h.now))).start == airing_start);
@@ -304,6 +316,7 @@ TEST_CASE("channels persist, refresh their pool and can be rebuilt", "[virtual][
   // An expired sign-in keeps the old pool.
   h.fetch_unauthorized = true;
   ctl.rebuild("v1");
+  wait_planned(ctl);
   test::pump_for(80ms);
   REQUIRE(ctl.find("v1")->pool.size() == 3);
 
@@ -319,6 +332,7 @@ TEST_CASE("rows show now/next or why a channel is empty", "[virtual][controller]
   ctl.set_channels({row("v1"), row("missing"), {"HD", "http://1.2.3.4:5004/auto/v2.1", "hd", false}});
   REQUIRE(h.lines.count("hd") == 0);
   ctl.create(def("v1"), {});
+  wait_planned(ctl);
   ctl.set_channels({row("v1"), {"Gone", tv::virtual_url("missing"), "row2", false}});
   REQUIRE(h.lines["row1"] == "Sign in to Jellyfin");
   REQUIRE(h.lines["row2"].find("Schedule missing") != std::string::npos);
@@ -331,11 +345,13 @@ TEST_CASE("update replans from now with the new definition", "[virtual][controll
   Harness h;
   VirtualController ctl(h.deps(false));
   ctl.create(def(), {item("a1", 1200), item("a2", 1200)});
+  wait_planned(ctl);
   auto d = def();
   d.name = "Renamed";
   d.filler_seconds = 0;
   h.now = kT0 + 100;
   ctl.update(d, {item("a1", 1200), item("a2", 1200), item("a3", 1200)});
+  wait_planned(ctl);
   const auto* ch = ctl.find("v1");
   REQUIRE(ch->def.name == "Renamed");
   REQUIRE(ch->pool.size() == 3);
@@ -352,12 +368,14 @@ TEST_CASE("library changes keep the coming week and replan the rest", "[virtual]
   Harness h;
   VirtualController ctl(h.deps(false));
   ctl.create(def(), {item("a1", 1200)});
+  wait_planned(ctl);
   REQUIRE(ctl.find("v1")->schedule.back().end >= kT0 + tv::kScheduleHorizon);
 
   h.now = kT0 + tv::kPoolRefreshInterval + 10;
   h.fetched_pool = {item("a2", 1200)};  // a1 removed, a2 added
   ctl.set_provider(h.provider());
   REQUIRE(test::pump_until([&] { return ctl.find("v1")->pool.front().id == "a2"; }));
+  wait_planned(ctl);  // the replan after the coming week
   const auto& sched = ctl.find("v1")->schedule;
   bool a2_after_week = false;
   for (const auto& e : sched) {
@@ -381,6 +399,7 @@ TEST_CASE("channel files load in the background; a tune waits for them", "[virtu
   {
     VirtualController ctl(h.deps());
     ctl.create(def(), {item("a1", 1200)});
+    wait_planned(ctl);
     REQUIRE(test::pump_until([&] { return tv::bg::in_flight() == 0; }));
   }
   h.now = kT0 + 300;
@@ -401,6 +420,7 @@ TEST_CASE("a channel removed while loading stays removed", "[virtual][controller
   {
     VirtualController ctl(h.deps());
     ctl.create(def(), {item("a1", 1200)});
+    wait_planned(ctl);
     REQUIRE(test::pump_until([&] { return tv::bg::in_flight() == 0; }));
   }
   VirtualController ctl(h.deps());
@@ -446,6 +466,7 @@ TEST_CASE("music plays with its cover and a track card, then a station ID break"
   VirtualController ctl(h.deps(false));
   ctl.set_provider(h.provider());  // Jellyfin alone does not sign music in
   ctl.create(music_def(), {track("t1", 300), track("t2", 300), track("t3", 300)});
+  wait_planned(ctl, "m1");
   ctl.set_channels({row(), music_row()});
 
   h.now = kT0 + 100;
@@ -487,4 +508,70 @@ TEST_CASE("music plays with its cover and a track card, then a station ID break"
   const auto overlays = h.overlays.size();
   test::pump_for(1200ms);
   REQUIRE(h.overlays.size() == overlays);  // no track card during the break
+}
+
+TEST_CASE("schedules are planned off the UI thread; a tune stands by for the plan",
+          "[virtual][controller]") {
+  Harness h;
+  VirtualController ctl(h.deps(false));
+  ctl.set_provider(h.provider());
+  h.now = kT0 + 600;
+  ctl.create(def(), {item("a1", 1200), item("a2", 1200)});
+  ctl.set_channels({row()});
+  // Nothing has been planned on this thread: the row and a tune wait for it.
+  REQUIRE(ctl.planning("v1"));
+  REQUIRE(ctl.find("v1")->schedule.empty());
+  REQUIRE(h.lines["row1"] == "Planning the schedule\xe2\x80\xa6");
+  ctl.tune(row());
+  REQUIRE(h.plays.empty());
+  REQUIRE(h.cards.size() == 1);
+  REQUIRE(h.cards[0].find("PLEASE STAND BY") != std::string::npos);
+
+  // The plan lands and the tuner joins the item airing now.
+  REQUIRE(test::pump_until([&] { return !h.plays.empty(); }));
+  REQUIRE_FALSE(ctl.planning("v1"));
+  REQUIRE(h.plays[0].url.find("/Videos/a1/") != std::string::npos);
+  REQUIRE(h.lines["row1"].find("Show a1") != std::string::npos);
+}
+
+TEST_CASE("an outdated plan never overwrites a newer one or a removal", "[virtual][controller]") {
+  Harness h;
+  VirtualController ctl(h.deps());
+  REQUIRE(test::pump_until([&] { return ctl.ready(); }));
+  ctl.set_provider(h.provider());
+  ctl.create(def(), {item("a1", 1200)});
+  auto edited = def();
+  edited.name = "Edited";
+  ctl.update(edited, {item("b1", 1200), item("b2", 1200)});  // before the first plan lands
+  wait_planned(ctl);
+  test::pump_for(50ms);  // let the first (outdated) plan land too
+  const auto* ch = ctl.find("v1");
+  REQUIRE(ch->def.name == "Edited");
+  for (const auto& entry : ch->schedule) {
+    REQUIRE(entry.item_id != "a1");  // only the newer pool was planned
+  }
+
+  // Removed while a plan is running: the plan is dropped and the file stays gone.
+  ctl.rebuild("v1");
+  REQUIRE(ctl.planning("v1"));
+  ctl.forget("v1");
+  REQUIRE_FALSE(ctl.planning("v1"));
+  REQUIRE(test::pump_until([&] { return tv::bg::in_flight() == 0; }));
+  test::pump_for(50ms);
+  REQUIRE(ctl.find("v1") == nullptr);
+  REQUIRE_FALSE(std::filesystem::exists(tv::virtual_channel_path("v1", h.dir.path())));
+}
+
+TEST_CASE("a plan still running when the controller is destroyed is dropped",
+          "[virtual][controller]") {
+  Harness h;
+  {
+    VirtualController ctl(h.deps(false));
+    ctl.set_provider(h.provider());
+    ctl.create(def(), {item("a1", 1200), item("a2", 1200)});
+    REQUIRE(ctl.planning("v1"));
+  }  // destroyed with the plan in flight
+  REQUIRE(tv::bg::wait_for_idle(test::scaled(2s)));
+  test::pump_for(50ms);  // the plan's result is posted, and dropped
+  REQUIRE(h.lines.empty());
 }

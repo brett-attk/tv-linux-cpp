@@ -6,6 +6,7 @@
 #include <fstream>
 #include <functional>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <system_error>
 #include <utility>
@@ -15,6 +16,11 @@
 
 namespace tv {
 
+/**
+ * Runs a store change and returns its result, or the error to show. Any
+ * exception becomes an error (a system_error is passed through as it is), so
+ * nothing thrown by a change can escape into a UI event handler.
+ */
 template <typename T>
 std::pair<std::optional<T>, std::optional<std::system_error>> try_store_write(
     const std::function<T()>& action) {
@@ -22,6 +28,9 @@ std::pair<std::optional<T>, std::optional<std::system_error>> try_store_write(
     return {action(), std::nullopt};
   } catch (const std::system_error& exc) {
     return {std::nullopt, exc};
+  } catch (const std::exception& exc) {
+    return {std::nullopt,
+            std::system_error(std::make_error_code(std::errc::invalid_argument), exc.what())};
   }
 }
 

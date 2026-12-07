@@ -148,6 +148,15 @@ TEST_CASE("try_store_write success", "[persist]") {
   REQUIRE_FALSE(err.has_value());
 }
 
+TEST_CASE("try_store_write turns any exception into an error", "[persist]") {
+  auto [value, err] = tv::try_store_write<int>([]() -> int {
+    throw std::runtime_error("channel missing");
+  });
+  REQUIRE_FALSE(value);
+  REQUIRE(err);
+  REQUIRE(std::string(err->what()).find("channel missing") != std::string::npos);
+}
+
 TEST_CASE("try_store_write captures system_error", "[persist]") {
   auto [value, err] = tv::try_store_write<int>([]() -> int {
     throw std::system_error(std::make_error_code(std::errc::no_space_on_device),

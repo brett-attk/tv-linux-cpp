@@ -2,6 +2,7 @@
 
 #include "infra/app_icon.hpp"
 #include "infra/theme.hpp"
+#include "infra/ui_exceptions.hpp"
 #include "view/main_window.hpp"
 
 namespace tv {
@@ -11,6 +12,7 @@ TvApplication::TvApplication()
 
 void TvApplication::on_startup() {
   Gtk::Application::on_startup();
+  install_ui_exception_handler();
   init_color_scheme();
   apply_app_icon();
 }

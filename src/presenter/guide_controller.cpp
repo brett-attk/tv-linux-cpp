@@ -26,13 +26,17 @@ GuideController::GuideController(Deps deps, bool enabled)
     TV_LOG_INFO(log::kHdhr, "TV guide disabled in settings");
     return;
   }
-  // Small file (~100 KB) read once at startup, before playback can begin.
+  // Saved listings are read in the background. Until they arrive this counts
+  // as a download in progress, so refresh() waits rather than fetching what
+  // the cache may already hold.
   if (!deps_.cache_file.empty()) {
-    guides_ = load_guide_cache(deps_.cache_file);
-    if (!guides_.empty()) {
-      TV_LOG_INFO(log::kHdhr, "Loaded saved TV guide for {} device(s)",
-                  guides_.size());
-    }
+    fetching_ = true;
+    bg::run("guide-cache", [life = life_, file = deps_.cache_file, this] {
+      auto guides = load_guide_cache(file);
+      bg::post(life, [this, guides = std::move(guides)]() mutable {
+        on_cache_loaded(std::move(guides));
+      });
+    });
   }
   tick_ = Glib::signal_timeout().connect(
       [this] {
@@ -153,6 +157,23 @@ void GuideController::refresh(bool force) {
   });
 }
 
+void GuideController::on_cache_loaded(GuideByDevice guides) {
+  if (!guides.empty()) {
+    TV_LOG_INFO(log::kHdhr, "Loaded saved TV guide for {} device(s)", guides.size());
+  }
+  const std::int64_t now = deps_.clock();
+  for (auto& [device, guide] : guides) {
+    prune_guide(guide, now);
+    guides_.emplace(device, std::move(guide));
+  }
+  fetching_ = false;
+  apply();
+  const bool force = force_after_;
+  refetch_after_ = false;
+  force_after_ = false;
+  refresh(force);  // devices the saved listings no longer cover
+}
+
 void GuideController::on_fetched(GuideByDevice guides) {
   fetching_ = false;
   const std::int64_t now = deps_.clock();
@@ -179,15 +200,11 @@ void GuideController::save_cache() {
   if (deps_.cache_file.empty()) {
     return;
   }
-  // Write a snapshot off the UI thread; disk can be slow (network homes).
-  bg::run("guide-save", [file = deps_.cache_file, snapshot = guides_] {
-    try {
-      save_guide_cache(file, snapshot);
-    } catch (const std::exception& exc) {
-      TV_LOG_WARN(log::kHdhr, "Could not save the TV guide cache: {}",
-                  log::describe(exc));
-    }
-  });
+  // A snapshot, written off the UI thread (disk can be slow: network homes);
+  // the newest of several queued saves wins. Failures are only logged: the
+  // cache is refilled by the next download.
+  writer_.write("guide", "the TV guide cache",
+                [file = deps_.cache_file, snapshot = guides_] { save_guide_cache(file, snapshot); });
 }
 
 NowNext GuideController::lookup(const std::string& url, std::int64_t now) const {

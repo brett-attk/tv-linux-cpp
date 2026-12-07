@@ -492,3 +492,89 @@ TEST_CASE("music channel files round-trip; older files load as Jellyfin", "[virt
   REQUIRE(old->def.break_every_seconds == 0);
   REQUIRE(old->def.filler_seconds == 300);
 }
+
+namespace {
+
+bool same_plan(const VirtualChannel& a, const VirtualChannel& b) {
+  if (a.schedule.size() != b.schedule.size()) {
+    return false;
+  }
+  for (std::size_t i = 0; i < a.schedule.size(); ++i) {
+    const auto& x = a.schedule[i];
+    const auto& y = b.schedule[i];
+    if (x.start != y.start || x.end != y.end || x.filler != y.filler || x.item_id != y.item_id) {
+      return false;
+    }
+  }
+  return a.cursor.round == b.cursor.round && a.cursor.last_item_id == b.cursor.last_item_id &&
+         a.cursor.round_avoid == b.cursor.round_avoid &&
+         a.cursor.since_break == b.cursor.since_break;
+}
+
+VirtualChannel music_channel(PlayOrder order, std::int64_t break_every) {
+  std::vector<PoolItem> pool;
+  for (int i = 0; i < 40; ++i) {
+    pool.push_back(movie("t" + std::to_string(i), "Track " + std::to_string(i), 150 + i * 7));
+  }
+  auto ch = channel(order, std::move(pool));
+  ch.def.provider = tv::Provider::Navidrome;
+  ch.def.break_every_seconds = break_every;
+  return ch;
+}
+
+}  // namespace
+
+TEST_CASE("planning from a snapshot matches planning in place", "[virtual][schedule]") {
+  std::vector<VirtualChannel> channels;
+  for (auto order : {PlayOrder::Sequential, PlayOrder::Shuffle}) {
+    channels.push_back(channel(order, {episode("a1", "A", 1, 1), episode("a2", "A", 1, 2),
+                                       episode("b1", "B", 1, 1), movie("m1", "M", 5400)}));
+    channels.push_back(music_channel(order, 0));
+    channels.push_back(music_channel(order, 15 * 60));  // a break every few songs
+  }
+  for (const auto& base : channels) {
+    auto planned = base;
+    tv::update_schedule(planned, kT0);
+    REQUIRE_FALSE(planned.schedule.empty());
+
+    // Top-up a day and a half later: prune on the UI thread, plan the rest.
+    const auto later = kT0 + tv::schedule_horizon(planned.def) - tv::kScheduleRefillMargin + 3600;
+    auto in_place = planned;
+    REQUIRE(tv::update_schedule(in_place, later));
+    auto split = planned;
+    tv::prune_schedule(split, later);
+    REQUIRE(tv::schedule_due(split, later));
+    auto snap = tv::plan_snapshot(split, std::nullopt);
+    REQUIRE(snap.channel.schedule.size() <= 1);  // never the whole year
+    tv::update_schedule(snap.channel, later);
+    tv::apply_plan(split, std::move(snap));
+    REQUIRE(same_plan(in_place, split));
+    REQUIRE_FALSE(tv::schedule_due(split, later));
+
+    // Replans after what airs at several moments, mid-item and mid-break.
+    for (std::int64_t at : {kT0, kT0 + 1, kT0 + 777, kT0 + 3 * 3600 + 15,
+                            kT0 + tv::kSchedulePinned, kT0 + tv::kSchedulePinned + 4321}) {
+      auto expected = planned;
+      tv::truncate_schedule(expected, at);
+      tv::extend_schedule(expected, kT0 + tv::schedule_horizon(expected.def), kT0);
+      auto got = planned;
+      auto part = tv::plan_snapshot(got, at);
+      REQUIRE(part.channel.schedule.size() < 64);
+      tv::truncate_schedule(part.channel, at);
+      tv::extend_schedule(part.channel, kT0 + tv::schedule_horizon(part.channel.def), kT0);
+      tv::apply_plan(got, std::move(part));
+      INFO("replan at +" << (at - kT0) << " s, " << base.def.break_every_seconds << " s breaks");
+      REQUIRE(same_plan(expected, got));
+    }
+  }
+
+  // An empty schedule is planned whole.
+  auto empty = channels.front();
+  auto snap = tv::plan_snapshot(empty, std::nullopt);
+  REQUIRE(snap.replace_all);
+  tv::update_schedule(snap.channel, kT0);
+  tv::apply_plan(empty, std::move(snap));
+  auto direct = channels.front();
+  tv::update_schedule(direct, kT0);
+  REQUIRE(same_plan(direct, empty));
+}

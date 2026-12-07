@@ -93,10 +93,11 @@ TEST_CASE("guide uses saved listings that still cover now", "[controller][guide]
 
   GuideController guide(h.deps(), true);
   guide.set_channels({hdhr("a", "2.1"), hdhr("b", "4.1"), manual("c")});
-  test::pump_for(80ms);  // several ticks
+  // The saved listings are read in the background, then shown...
+  REQUIRE(test::pump_until([&] { return h.screen.lines["a"].rfind("Cached · until ", 0) == 0; }));
+  test::pump_for(80ms);  // ...and several ticks later nothing was downloaded
 
   REQUIRE(h.fetches == 0);
-  REQUIRE(h.screen.lines["a"].rfind("Cached · until ", 0) == 0);
   REQUIRE(h.screen.lines["b"].rfind("Cached 4 · until ", 0) == 0);
   REQUIRE(h.screen.lines["c"].empty());  // not an HDHomeRun channel
   REQUIRE(logs.contains("Loaded saved TV guide for 1 device(s)"));
@@ -115,7 +116,7 @@ TEST_CASE("guide downloads when saved listings no longer cover now", "[controlle
   REQUIRE(h.fetches == 1);
 
   // The new listings were written back to the cache (in the background).
-  REQUIRE(tv::bg::wait_for_idle(2s));
+  REQUIRE(tv::bg::wait_for_idle(test::scaled(2s)));
   const auto saved = tv::load_guide_cache(h.dir.path() / "guide.json");
   REQUIRE(saved.at(kDevice).at("2.1").front().title == "Fresh");
 
@@ -186,7 +187,8 @@ TEST_CASE("guide queues a requested refresh during a download", "[controller][gu
     return listings("Fresh");
   };
   GuideController guide(h.deps(), true);
-  guide.set_channels({hdhr("a", "2.1")});  // starts download #1 (blocked)
+  guide.set_channels({hdhr("a", "2.1")});  // download #1 (blocked), once the cache is read
+  REQUIRE(test::pump_until([&] { return h.fetches == 1; }));
   REQUIRE(guide.fetching());
   guide.refresh_now();                      // queued, not a second thread
   test::pump_for(30ms);
@@ -201,7 +203,8 @@ TEST_CASE("guide shows the playing channel's show", "[controller][guide]") {
   GuideController guide(h.deps(), true);
   guide.set_channels({hdhr("a", "2.1")});
   guide.set_playing(hdhr("a", "2.1"));
-  REQUIRE(h.screen.playing.rfind("Now: Cached (", 0) == 0);
+  // The saved listings are read in the background, then shown.
+  REQUIRE(test::pump_until([&] { return h.screen.playing.rfind("Now: Cached (", 0) == 0; }));
   guide.set_playing(std::nullopt);
   REQUIRE(h.screen.playing.empty());
 }
@@ -235,7 +238,7 @@ TEST_CASE("guide results arriving after destruction are dropped", "[controller][
   }  // destroyed while the download is still running: must not block
   const int updates = h.screen.updates;
   release.set_value();
-  REQUIRE(tv::bg::wait_for_idle(2s));
+  REQUIRE(tv::bg::wait_for_idle(test::scaled(2s)));
   test::pump_for(50ms);
   REQUIRE(h.screen.updates == updates);  // nothing touched the gone controller
 }
@@ -369,7 +372,7 @@ TEST_CASE("signal controller can be destroyed with work in flight", "[controller
     REQUIRE(signal.scanning());
   }
   release.set_value();
-  REQUIRE(tv::bg::wait_for_idle(2s));
+  REQUIRE(tv::bg::wait_for_idle(test::scaled(2s)));
   test::pump_for(50ms);
   REQUIRE_FALSE(h.dots["a"].color);  // the late result was dropped
 }

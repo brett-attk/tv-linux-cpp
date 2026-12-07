@@ -12,7 +12,7 @@ WHICH="${1:-all}"
 SUPP="$ROOT/scripts/sanitizers"
 
 run() {
-  local name="$1" flags="$2" dir="$ROOT/build-$1" cxx="${3:-}"
+  local name="$1" flags="$2" dir="$ROOT/build-$1" cxx="${3:-}" scale="${4:-4}"
   echo "sanitize: building $name ($flags${cxx:+, $cxx}) in $dir"
   local compiler=()
   [ -n "$cxx" ] && compiler=(-DCMAKE_CXX_COMPILER="$cxx")
@@ -20,7 +20,9 @@ run() {
   cmake --build "$dir" -j"$(nproc)" >"$dir/build.log" 2>&1 || { tail -30 "$dir/build.log" >&2; return 1; }
   echo "sanitize: running tests under $name"
   local log="$dir/sanitize.log"
-  if ! (cd "$dir" && ctest --output-on-failure -j"$(nproc)" >"$log" 2>&1); then
+  # Sanitized threads start and run several times slower: stretch the tests'
+  # wait limits (never what they measure).
+  if ! (cd "$dir" && TV_CPP_TEST_TIME_SCALE="$scale" ctest --output-on-failure -j"$(nproc)" >"$log" 2>&1); then
     grep -E "ERROR: (Address|Leak|Thread|Undefined)Sanitizer|runtime error:|WARNING: ThreadSanitizer|Failed|\*\*\*" "$log" | head -40 >&2 || true
     echo "sanitize: $name FAILED (full log: $log)" >&2
     return 1
@@ -46,10 +48,10 @@ TSAN_CXX="$(command -v clang++ || true)"
 status=0
 case "$WHICH" in
   asan) run asan "address,undefined" || status=1 ;;
-  tsan) run tsan "thread" "$TSAN_CXX" || status=1 ;;
+  tsan) run tsan "thread" "$TSAN_CXX" 10 || status=1 ;;
   all)
     run asan "address,undefined" || status=1
-    run tsan "thread" "$TSAN_CXX" || status=1
+    run tsan "thread" "$TSAN_CXX" 10 || status=1
     ;;
   *) echo "usage: $0 [asan|tsan|all]" >&2; exit 2 ;;
 esac

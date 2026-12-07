@@ -539,7 +539,7 @@ void extend_schedule(VirtualChannel& ch, std::int64_t until, std::int64_t start)
   }
 }
 
-bool update_schedule(VirtualChannel& ch, std::int64_t now) {
+void prune_schedule(VirtualChannel& ch, std::int64_t now) {
   const auto keep_from = now - kScheduleKeepPast;
   if (!ch.schedule.empty() && ch.schedule.front().end < keep_from - kSchedulePruneBatch) {
     // Entries are in time order with ascending ends: binary search.
@@ -548,6 +548,16 @@ bool update_schedule(VirtualChannel& ch, std::int64_t now) {
                          [](const ScheduleEntry& e, std::int64_t t) { return e.end < t; });
     ch.schedule.erase(ch.schedule.begin(), first_kept);
   }
+}
+
+bool schedule_due(const VirtualChannel& ch, std::int64_t now) {
+  return !ch.pool.empty() &&
+         (ch.schedule.empty() ||
+          ch.schedule.back().end < now + schedule_horizon(ch.def) - kScheduleRefillMargin);
+}
+
+bool update_schedule(VirtualChannel& ch, std::int64_t now) {
+  prune_schedule(ch, now);
   bool extended = false;
   const auto horizon = schedule_horizon(ch.def);
   if (ch.schedule.empty() || ch.schedule.back().end < now + horizon - kScheduleRefillMargin) {
@@ -556,6 +566,66 @@ bool update_schedule(VirtualChannel& ch, std::int64_t now) {
     extended = ch.schedule.size() != before;
   }
   return extended;
+}
+
+PlanSnapshot plan_snapshot(const VirtualChannel& ch, std::optional<std::int64_t> replan_from) {
+  PlanSnapshot snap;
+  snap.channel.def = ch.def;
+  snap.channel.pool = ch.pool;
+  snap.channel.pool_updated = ch.pool_updated;
+  snap.channel.cursor = ch.cursor;
+  const auto& sched = ch.schedule;
+  std::size_t begin = sched.size();
+  std::size_t end = sched.size();
+  if (!replan_from) {
+    if (!sched.empty()) {
+      begin = sched.size() - 1;  // extend_schedule continues from the last end
+    }
+  } else {
+    // What truncate_schedule(*replan_from) keeps: entries that started by
+    // then, plus the break after the current item.
+    end = 0;
+    while (end < sched.size() && sched[end].start <= *replan_from) {
+      ++end;
+    }
+    if (end > 0 && end < sched.size() && !sched[end - 1].filler && sched[end].filler) {
+      ++end;
+    }
+    // Back to the last break before the newest item: enough for truncate to
+    // find that item and count the music aired since the break.
+    begin = end;
+    bool seen_item = false;
+    while (begin > 0) {
+      --begin;
+      if (!sched[begin].filler) {
+        seen_item = true;
+      } else if (seen_item) {
+        break;
+      }
+    }
+  }
+  if (begin >= sched.size()) {
+    snap.replace_all = true;
+    return snap;
+  }
+  snap.from = sched[begin].start;
+  snap.channel.schedule.assign(sched.begin() + static_cast<std::ptrdiff_t>(begin),
+                               sched.begin() + static_cast<std::ptrdiff_t>(end));
+  return snap;
+}
+
+void apply_plan(VirtualChannel& ch, PlanSnapshot plan) {
+  if (plan.replace_all) {
+    ch.schedule = std::move(plan.channel.schedule);
+  } else {
+    const auto first_replaced =
+        std::lower_bound(ch.schedule.begin(), ch.schedule.end(), plan.from,
+                         [](const ScheduleEntry& e, std::int64_t t) { return e.start < t; });
+    ch.schedule.erase(first_replaced, ch.schedule.end());
+    ch.schedule.insert(ch.schedule.end(), std::make_move_iterator(plan.channel.schedule.begin()),
+                       std::make_move_iterator(plan.channel.schedule.end()));
+  }
+  ch.cursor = std::move(plan.channel.cursor);
 }
 
 void truncate_schedule(VirtualChannel& ch, std::int64_t now) {

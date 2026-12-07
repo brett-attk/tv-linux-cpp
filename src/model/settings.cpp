@@ -1,5 +1,7 @@
 #include "model/settings.hpp"
 
+#include "model/persist.hpp"
+
 #include "infra/log.hpp"
 #include "infra/paths.hpp"
 
@@ -69,20 +71,10 @@ AppSettings AppSettings::load(const fs::path& path_arg) {
 void AppSettings::save(const fs::path& path_arg) const {
   const fs::path path = path_arg.empty() ? Paths::settings_file() : path_arg;
   try {
-    fs::create_directories(path.parent_path());
-    json payload{{"osc_enabled", osc_enabled},
-                 {"guide_enabled", guide_enabled},
-                 {"guide_consent", guide_consent}};
-    const fs::path tmp = path.string() + ".tmp";
-    {
-      std::ofstream out(tmp);
-      if (!out) {
-        throw std::system_error(errno, std::generic_category(),
-                                "Failed to write settings temp file");
-      }
-      out << payload.dump(2) << '\n';
-    }
-    fs::rename(tmp, path);
+    const json payload{{"osc_enabled", osc_enabled},
+                       {"guide_enabled", guide_enabled},
+                       {"guide_consent", guide_consent}};
+    write_file_atomic(path, payload.dump(2) + "\n", false);
   } catch (const fs::filesystem_error& exc) {
     TV_LOG_ERROR(log::kSettings, "Failed to save settings: {}",
                  log::describe(exc));

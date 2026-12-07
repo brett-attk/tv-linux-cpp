@@ -1,6 +1,7 @@
 #pragma once
 
 #include "infra/mpv_player.hpp"
+#include "infra/ordered_writer.hpp"
 #include "infra/ui_watchdog.hpp"
 #include "model/channel.hpp"
 #include "model/channel_store.hpp"
@@ -10,6 +11,7 @@
 #include "presenter/virtual_controller.hpp"
 #include "view/connections_dialog.hpp"
 
+#include <chrono>
 #include <memory>
 #include <optional>
 #include <string>
@@ -64,6 +66,9 @@ class MainPresenter {
                          const std::optional<std::string>& device_base, bool share);
   /** Saves whether `device_base` may share its ID for the online TV guide. */
   void set_guide_consent(const std::string& device_base, bool agreed);
+  /** Queues a save of the settings as they are now. */
+  void save_settings();
+  void report_save_failure(const std::string& what, const std::string& message);
   void on_video_realize();
   void reload_list(const std::optional<std::string>& select_id = std::nullopt);
   std::optional<Channel> selected_channel() const;
@@ -71,7 +76,7 @@ class MainPresenter {
   bool ensure_signed_in(Provider kind);
   void edit_virtual_channel(const Channel& channel);
   /** The channels that are not virtual (for the HDHomeRun guide and signal). */
-  std::vector<Channel> stream_channels() const;
+  static std::vector<Channel> stream_channels(const std::vector<Channel>& channels);
   void play_channel(const Channel& channel);
   void on_mute_key();
   void set_ui_fullscreen(bool enabled);
@@ -84,6 +89,9 @@ class MainPresenter {
 
   // Logs any stall of the UI thread (see infra/ui_watchdog.hpp).
   UiWatchdog watchdog_;
+  // Start-up reads (settings, channel list, sign-ins) are timed from here:
+  // they stay on the UI thread because the first frame needs them.
+  const std::chrono::steady_clock::time_point created_ = std::chrono::steady_clock::now();
   MainWindow& window_;
   AppSettings settings_;
   ChannelStore store_;
@@ -94,6 +102,11 @@ class MainPresenter {
   bool ui_fullscreen_ = false;
   bool player_ready_ = false;
   bg::LifetimePtr life_ = bg::Lifetime::create();
+  // Saves the channel list, settings and sign-ins off the UI thread; a failed
+  // save is shown once the UI thread is back (see report_save_failure).
+  OrderedWriter writer_{life_, [this](const std::string& what, const std::string& message) {
+                          report_save_failure(what, message);
+                        }};
   // Last member: destroyed first, while the views it updates still exist.
   std::unique_ptr<GuideController> guide_;
   std::unique_ptr<SignalController> signal_;

@@ -86,6 +86,19 @@ PostQueue& post_queue() {
   return *instance;
 }
 
+void run_guarded(const LifetimePtr& life, const std::function<void()>& fn, const char* what) {
+  if (!life || !life->alive()) {
+    return;
+  }
+  try {
+    fn();
+  } catch (const std::exception& exc) {
+    TV_LOG_ERROR(log::kApp, "{} failed: {}", what, log::describe(exc));
+  } catch (...) {
+    TV_LOG_ERROR(log::kApp, "{} failed with an unknown error", what);
+  }
+}
+
 gboolean drain_posts(gpointer) {
   PostQueue& q = post_queue();
   std::deque<std::pair<LifetimePtr, std::function<void()>>> batch;
@@ -95,20 +108,23 @@ gboolean drain_posts(gpointer) {
     q.scheduled = false;
   }
   for (auto& [life, fn] : batch) {
-    if (!life || !life->alive()) {
-      continue;
-    }
-    try {
-      fn();
-    } catch (const std::exception& exc) {
-      TV_LOG_ERROR(log::kApp, "UI callback from a background task failed: {}",
-                   log::describe(exc));
-    } catch (...) {
-      TV_LOG_ERROR(log::kApp, "UI callback from a background task failed");
-    }
+    run_guarded(life, fn, "UI callback from a background task");
   }
   return G_SOURCE_REMOVE;
 }
+
+struct Deferred {
+  LifetimePtr life;
+  std::function<void()> fn;
+};
+
+gboolean run_deferred(gpointer data) {
+  const auto* d = static_cast<Deferred*>(data);
+  run_guarded(d->life, d->fn, "Deferred UI callback");
+  return G_SOURCE_REMOVE;
+}
+
+void free_deferred(gpointer data) { delete static_cast<Deferred*>(data); }
 
 }  // namespace
 
@@ -123,6 +139,16 @@ void post(const LifetimePtr& life, std::function<void()> fn) {
   }
   if (schedule) {
     g_idle_add(&drain_posts, nullptr);  // thread-safe; runs on the default main loop
+  }
+}
+
+void after(const LifetimePtr& life, std::chrono::milliseconds delay, std::function<void()> fn) {
+  auto* d = new Deferred{life, std::move(fn)};
+  if (delay.count() <= 0) {
+    g_idle_add_full(G_PRIORITY_DEFAULT_IDLE, &run_deferred, d, &free_deferred);
+  } else {
+    g_timeout_add_full(G_PRIORITY_DEFAULT, static_cast<guint>(delay.count()), &run_deferred, d,
+                       &free_deferred);
   }
 }
 

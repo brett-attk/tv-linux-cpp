@@ -105,6 +105,8 @@ target_compile_definitions(tv_core PUBLIC TV_CPP_VERSION="${TV_CPP_VERSION_FULL}
 pkg_check_modules(GLIBMM REQUIRED IMPORTED_TARGET glibmm-2.4)
 add_library(tv_async STATIC
   src/infra/background.cpp
+  src/infra/ordered_writer.cpp
+  src/infra/ui_exceptions.cpp
   src/infra/ui_watchdog.cpp
   src/presenter/guide_controller.cpp
   src/presenter/signal_controller.cpp

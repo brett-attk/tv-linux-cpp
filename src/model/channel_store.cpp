@@ -2,6 +2,7 @@
 
 #include "infra/log.hpp"
 #include "infra/paths.hpp"
+#include "model/persist.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -110,33 +111,27 @@ void ChannelStore::load() {
   }
 }
 
+std::string ChannelStore::serialize() const {
+  json payload;
+  payload["channels"] = json::array();
+  for (const auto& c : channels_) {
+    payload["channels"].push_back({
+        {"id", c.id},
+        {"name", c.name},
+        {"url", c.url},
+        {"favorite", c.favorite},
+    });
+  }
+  return payload.dump(2) + "\n";
+}
+
 void ChannelStore::save() {
+  if (save_hook_) {
+    save_hook_(path_, serialize());
+    return;
+  }
   try {
-    fs::create_directories(path_.parent_path());
-    json payload;
-    payload["channels"] = json::array();
-    for (const auto& c : channels_) {
-      payload["channels"].push_back({
-          {"id", c.id},
-          {"name", c.name},
-          {"url", c.url},
-          {"favorite", c.favorite},
-      });
-    }
-    const fs::path tmp = path_.string() + ".tmp";
-    {
-      std::ofstream out(tmp);
-      if (!out) {
-        throw std::system_error(errno, std::generic_category(),
-                                "Failed to write channels temp file");
-      }
-      out << payload.dump(2) << '\n';
-      if (!out) {
-        throw std::system_error(errno, std::generic_category(),
-                                "Failed to flush channels temp file");
-      }
-    }
-    fs::rename(tmp, path_);
+    write_file_atomic(path_, serialize(), false);
   } catch (const fs::filesystem_error& exc) {
     TV_LOG_ERROR(log::kStore, "Failed to save channels: {}",
                  log::describe(exc));

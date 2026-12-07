@@ -48,6 +48,13 @@ void run(const std::string& name, std::function<void()> work);
  */
 void post(const LifetimePtr& life, std::function<void()> fn);
 
+/**
+ * Runs `fn` on the UI thread after `delay` (zero: as soon as the loop is idle),
+ * unless `life` has ended by then, so a deferred UI update can never reach an
+ * object that is gone. Call on the UI thread. Exceptions from `fn` are logged.
+ */
+void after(const LifetimePtr& life, std::chrono::milliseconds delay, std::function<void()> fn);
+
 /** Number of run() tasks still executing. */
 int in_flight();
 

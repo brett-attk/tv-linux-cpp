@@ -68,10 +68,8 @@ void VirtualController::on_loaded(std::vector<VirtualChannel> loaded) {
     if (forgotten_.count(vid) || channels_.count(vid)) {
       continue;  // removed, or created/edited, while the files were read
     }
-    auto& placed = channels_.emplace(vid, std::move(ch)).first->second;
-    if (update_schedule(placed, now)) {
-      save(vid);
-    }
+    channels_.emplace(vid, std::move(ch));
+    plan(vid, Replan::TopUp);
   }
   forgotten_.clear();
   housekeeping(now);
@@ -156,12 +154,12 @@ void VirtualController::create(VirtualChannelDef def, std::vector<PoolItem> pool
   }
   ch.pool = std::move(pool);
   ch.pool_updated = now;
-  update_schedule(ch, now);
   const auto vid = ch.def.vid;
   TV_LOG_INFO(log::kVirtual, "Created virtual channel '{}' ({} item(s), {} order)",
               ch.def.name, ch.pool.size(), to_string(ch.def.order));
   channels_[vid] = std::move(ch);
-  save(vid);
+  save(vid);  // the definition now; the schedule once it is planned
+  plan(vid, Replan::TopUp);
   apply();
 }
 
@@ -176,11 +174,10 @@ void VirtualController::update(VirtualChannelDef def, std::vector<PoolItem> pool
   ch.def = std::move(def);
   ch.pool = std::move(pool);
   ch.pool_updated = now;
-  truncate_schedule(ch, now);
-  extend_schedule(ch, now + schedule_horizon(ch.def), now);
-  TV_LOG_INFO(log::kVirtual, "Updated virtual channel '{}'; replanned from now on",
+  TV_LOG_INFO(log::kVirtual, "Updated virtual channel '{}'; replanning from now on",
               ch.def.name);
   save(ch.def.vid);
+  plan(ch.def.vid, Replan::FromNow);
   apply();
 }
 
@@ -190,10 +187,7 @@ void VirtualController::rebuild(const std::string& vid) {
     return;
   }
   TV_LOG_INFO(log::kVirtual, "Rebuilding the schedule of '{}'", it->second.def.name);
-  const auto now = deps_.clock();
-  truncate_schedule(it->second, now);
-  extend_schedule(it->second, now + schedule_horizon(it->second.def), now);  // with the pool we have
-  save(vid);
+  plan(vid, Replan::FromNow);  // with the pool we have; again once a fresh one arrives
   apply();
   if (signed_in(it->second.def)) {
     refresh_pool(vid, true);
@@ -206,6 +200,7 @@ void VirtualController::forget(const std::string& vid) {
   }
   channels_.erase(vid);
   rows_.erase(vid);
+  plan_gen_.erase(vid);  // a plan still running is dropped when it lands
   if (!loaded_) {
     forgotten_.insert(vid);
   }
@@ -240,9 +235,7 @@ void VirtualController::housekeeping(std::int64_t now) {
     return;
   }
   for (auto& [vid, ch] : channels_) {
-    if (update_schedule(ch, now)) {
-      save(vid);
-    }
+    plan(vid, Replan::TopUp);  // a cheap check; plans in the background when due
     if (signed_in(ch.def) && (ch.pool.empty() || now - ch.pool_updated >= kPoolRefreshInterval)) {
       const auto attempt = last_attempt_.find(vid);
       if (attempt == last_attempt_.end() || now - attempt->second >= deps_.retry_seconds) {
@@ -321,25 +314,85 @@ void VirtualController::on_pool(const std::string& vid,
   const bool library_changed = before != after;
   ch.pool = std::move(*pool);
   ch.pool_updated = now;
-  if (rebuild) {
-    truncate_schedule(ch, now);
-    extend_schedule(ch, now + schedule_horizon(ch.def), now);
-  } else {
-    if (library_changed && !was_empty) {
-      // Keep the coming week; replan the rest so new episodes appear and
-      // removed ones stop being scheduled.
-      TV_LOG_INFO(log::kVirtual, "Library changed for '{}'; replanning after {}", ch.def.name,
-                  format_clock(now + kSchedulePinned));
-      truncate_schedule(ch, now + kSchedulePinned);
-      extend_schedule(ch, now + schedule_horizon(ch.def), now);
-    }
-    update_schedule(ch, now);
-  }
   TV_LOG_INFO(log::kVirtual, "'{}' now has {} item(s)", ch.def.name, ch.pool.size());
-  save(vid);
+  if (rebuild) {
+    plan(vid, Replan::FromNow);
+  } else if (library_changed && !was_empty) {
+    // Keep the coming week; replan the rest so new episodes appear and
+    // removed ones stop being scheduled.
+    TV_LOG_INFO(log::kVirtual, "Library changed for '{}'; replanning after {}", ch.def.name,
+                format_clock(now + kSchedulePinned));
+    plan(vid, Replan::AfterPinned);
+  } else {
+    plan(vid, Replan::TopUp);
+  }
+  if (!planning(vid)) {
+    save(vid);  // the new pool; a plan saves when it lands
+  }
   apply();
   if (tuned_vid_ == vid && (was_empty || showing_ == Showing::Card)) {
     play_now();
+  }
+}
+
+void VirtualController::plan(const std::string& vid, Replan how) {
+  const auto it = channels_.find(vid);
+  if (it == channels_.end()) {
+    return;
+  }
+  auto& ch = it->second;
+  const auto now = deps_.clock();
+  prune_schedule(ch, now);
+  if (how == Replan::TopUp && (planning(vid) || !schedule_due(ch, now))) {
+    return;
+  }
+  std::optional<std::int64_t> from;
+  if (how == Replan::FromNow) {
+    from = now;
+  } else if (how == Replan::AfterPinned) {
+    from = now + kSchedulePinned;
+  }
+  auto snapshot = plan_snapshot(ch, from);
+  const auto gen = plan_gen_[vid] = ++next_plan_;
+  bg::run("virtual-plan", [life = life_, this, vid, gen, how, from, now,
+                           snapshot = std::move(snapshot)]() mutable {
+    const auto started = std::chrono::steady_clock::now();
+    auto& planned = snapshot.channel;
+    if (from) {
+      truncate_schedule(planned, *from);
+      extend_schedule(planned, now + schedule_horizon(planned.def), now);
+    }
+    if (how != Replan::FromNow) {
+      update_schedule(planned, now);
+    }
+    TV_LOG_DEBUG(log::kVirtual, "Planned '{}' ({} new entries) in {} ms", planned.def.name,
+                 planned.schedule.size(),
+                 static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                            std::chrono::steady_clock::now() - started)
+                                            .count()));
+    bg::post(life, [this, vid, gen, snapshot = std::move(snapshot)]() mutable {
+      on_planned(vid, gen, std::move(snapshot));
+    });
+  });
+}
+
+void VirtualController::on_planned(const std::string& vid, std::uint64_t gen,
+                                   PlanSnapshot done) {
+  const auto pending = plan_gen_.find(vid);
+  if (pending == plan_gen_.end() || pending->second != gen) {
+    TV_LOG_TRACE(log::kVirtual, "Dropped an outdated plan of {}", vid);
+    return;  // superseded by a newer plan, or the channel was removed
+  }
+  plan_gen_.erase(pending);
+  const auto it = channels_.find(vid);
+  if (it == channels_.end()) {
+    return;
+  }
+  apply_plan(it->second, std::move(done));
+  save(vid);
+  apply();
+  if (tuned_vid_ == vid && showing_ != Showing::Item) {
+    play_now();  // was standing by (or on a card) for this plan
   }
 }
 
@@ -352,47 +405,22 @@ void VirtualController::save(const std::string& vid) {
     return;
   }
   // The copy (a few ms for a year of entries) is the only UI-thread cost;
-  // saves happen about once a day per channel (see update_schedule).
-  std::uint64_t ticket = 0;
-  {
-    const std::lock_guard lock(disk_->mutex);
-    ticket = disk_->newest[vid] = ++disk_->next;
-  }
-  bg::run("virtual-save", [disk = disk_, ticket, dir = deps_.dir, snapshot = it->second] {
-    const std::lock_guard lock(disk->mutex);
-    if (disk->newest[snapshot.def.vid] != ticket) {
-      return;  // superseded by a newer save or a delete
-    }
-    try {
-      const auto started = std::chrono::steady_clock::now();
-      save_virtual_channel(snapshot, dir);
-      TV_LOG_DEBUG(log::kVirtual, "Saved '{}' ({} schedule entries) in {} ms",
-                   snapshot.def.name, snapshot.schedule.size(),
-                   static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(
-                                              std::chrono::steady_clock::now() - started)
-                                              .count()));
-    } catch (const std::exception& exc) {
-      TV_LOG_ERROR(log::kVirtual, "Could not save virtual channel '{}': {}", snapshot.def.name,
-                   log::describe(exc));
-    }
-  });
+  // saves happen about once a day per channel (when a plan lands).
+  writer_.write(vid, "virtual channel '" + it->second.def.name + "'",
+                [dir = deps_.dir, snapshot = it->second] {
+                  save_virtual_channel(snapshot, dir);
+                  TV_LOG_DEBUG(log::kVirtual, "Saved '{}' ({} schedule entries)",
+                               snapshot.def.name, snapshot.schedule.size());
+                });
 }
 
 void VirtualController::remove_file(const std::string& vid) {
   if (deps_.dir.empty()) {
     return;
   }
-  std::uint64_t ticket = 0;
-  {
-    const std::lock_guard lock(disk_->mutex);
-    ticket = disk_->newest[vid] = ++disk_->next;
-  }
-  bg::run("virtual-delete", [disk = disk_, ticket, vid, dir = deps_.dir] {
-    const std::lock_guard lock(disk->mutex);
-    if (disk->newest[vid] == ticket) {
-      remove_virtual_channel(vid, dir);
-    }
-  });
+  // Same key as save(): a slow save still queued can never bring it back.
+  writer_.write(vid, "removal of virtual channel " + vid,
+                [vid, dir = deps_.dir] { remove_virtual_channel(vid, dir); });
 }
 
 void VirtualController::apply() {
@@ -411,7 +439,9 @@ void VirtualController::apply() {
       }
       const auto info = virtual_now_next(*ch, now);
       std::string line = format_now_line(info);
-      if (line.empty() && ch->pool.empty()) {
+      if (line.empty() && planning(vid)) {
+        line = "Planning the schedule\xe2\x80\xa6";
+      } else if (line.empty() && ch->pool.empty()) {
         line = signed_in(ch->def) ? "No playable items" : "Sign in to " + service_name(ch->def);
       }
       deps_.show_channel(row, line, format_guide_tooltip(info));
@@ -474,10 +504,15 @@ void VirtualController::play_now() {
     schedule_boundary(entry_end_);
     return;
   }
-  if (update_schedule(*ch, now)) {
-    save(tuned_vid_);
-  }
+  plan(tuned_vid_, Replan::TopUp);  // when due; never on this thread
   const int i = entry_at(ch->schedule, now);
+  if (i < 0 && planning(tuned_vid_)) {
+    show_card("Please stand by", "Planning the schedule\xe2\x80\xa6", false);
+    entry_end_ = now + 60;  // on_planned() tunes in as soon as the plan lands
+    schedule_boundary(entry_end_);
+    apply();
+    return;
+  }
   if (i < 0) {
     show_card("Off the air",
               ch->pool.empty() ? (signed_in(ch->def) ? "Nothing to show yet. Try Rebuild Schedule."

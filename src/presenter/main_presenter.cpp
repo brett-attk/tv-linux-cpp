@@ -26,11 +26,18 @@ MainPresenter::MainPresenter(MainWindow& window)
       settings_(AppSettings::load()),
       store_(),
       player_(settings_.osc_enabled) {
-  player_.set_fullscreen_handler([this](bool enabled) {
-    Glib::signal_idle().connect_once([this, enabled] {
+  // mpv's event thread reports fullscreen changes; act on them on the UI thread.
+  player_.set_fullscreen_handler([this, life = life_](bool enabled) {
+    bg::post(life, [this, enabled] {
       if (enabled != ui_fullscreen_) {
         set_ui_fullscreen(enabled);
       }
+    });
+  });
+  // Channel list changes are saved on a background writer, newest first.
+  store_.set_save_hook([this](const fs::path& path, std::string text) {
+    writer_.write("channels", "the channel list", [path, text = std::move(text)] {
+      write_file_atomic(path, text, false);
     });
   });
 
@@ -53,7 +60,7 @@ MainPresenter::MainPresenter(MainWindow& window)
   };
   guide_ = std::make_unique<GuideController>(std::move(guide_deps),
                                              settings_.guide_enabled);
-  guide_->set_channels(stream_channels());
+  guide_->set_channels(stream_channels(store_.list()));
 
   auto signal_deps = SignalController::default_deps();
   signal_deps.show = [this](const std::string& id, std::optional<SignalColor> color,
@@ -61,7 +68,7 @@ MainPresenter::MainPresenter(MainWindow& window)
     window_.channels().set_signal(id, color, tooltip, live);
   };
   signal_ = std::make_unique<SignalController>(std::move(signal_deps));
-  signal_->set_channels(stream_channels());
+  signal_->set_channels(stream_channels(store_.list()));
 
   auto virtual_deps = VirtualController::default_deps();
   virtual_deps.show_channel = [this](const std::string& id, const std::string& line,
@@ -87,6 +94,11 @@ MainPresenter::MainPresenter(MainWindow& window)
   virtual_ = std::make_unique<VirtualController>(std::move(virtual_deps));
   jellyfin_auth_ = load_jellyfin_auth();
   navidrome_auth_ = load_navidrome_auth();
+  TV_LOG_DEBUG(log::kPresenter, "Read settings, {} channel(s) and sign-ins in {} ms",
+               store_.list().size(),
+               static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                          std::chrono::steady_clock::now() - created_)
+                                          .count()));
   virtual_->set_provider(std::make_shared<JellyfinProvider>(jellyfin_auth_));
   virtual_->set_provider(std::make_shared<NavidromeProvider>(navidrome_auth_));
   virtual_->set_channels(store_.list());
@@ -126,7 +138,7 @@ void MainPresenter::on_video_realize() {
     TV_LOG_ERROR(log::kPresenter,
                  "Video area is not an X11 window; mpv cannot embed "
                  "(GDK_BACKEND must be x11)");
-    Glib::signal_idle().connect_once([this] {
+    bg::after(life_, {}, [this] {
       window_.show_error("Video embedding requires X11 (run via ./run.sh).");
     });
     return;
@@ -138,7 +150,7 @@ void MainPresenter::on_video_realize() {
 #endif
   if (!wid) {
     TV_LOG_ERROR(log::kPresenter, "Could not get X11 window id for video pane");
-    Glib::signal_idle().connect_once([this] {
+    bg::after(life_, {}, [this] {
       window_.show_error("Could not get X11 window id for video pane.");
     });
     return;
@@ -148,7 +160,7 @@ void MainPresenter::on_video_realize() {
   } catch (const std::exception& exc) {
     TV_LOG_ERROR(log::kPresenter, "Failed to attach mpv: {}",
                  log::describe(exc));
-    Glib::signal_idle().connect_once([this, msg = std::string(exc.what())] {
+    bg::after(life_, {}, [this, msg = std::string(exc.what())] {
       window_.show_error("Failed to embed mpv: " + msg + "\nDetails: " +
                          log::file_path().string());
     });
@@ -182,27 +194,31 @@ void MainPresenter::reload_list(const std::optional<std::string>& select_id) {
   if (current_) {
     playing_id = current_->id;
   }
-  window_.channels().reload(store_.list(), select_id ? select_id : playing_id,
-                            playing_id);
-  if (guide_) {
-    guide_->set_channels(stream_channels());
-  }
-  if (signal_) {
-    signal_->set_channels(stream_channels());
+  // One sorted copy of the list for every consumer.
+  const auto channels = store_.list();
+  window_.channels().reload(channels, select_id ? select_id : playing_id, playing_id);
+  if (guide_ || signal_) {
+    const auto streams = stream_channels(channels);
+    if (guide_) {
+      guide_->set_channels(streams);
+    }
+    if (signal_) {
+      signal_->set_channels(streams);
+    }
   }
   if (virtual_) {
-    virtual_->set_channels(store_.list());
+    virtual_->set_channels(channels);
   }
   if (guide_window_ && guide_window_->get_visible()) {
     guide_window_->refresh();
   }
 }
 
-std::vector<Channel> MainPresenter::stream_channels() const {
+std::vector<Channel> MainPresenter::stream_channels(const std::vector<Channel>& channels) {
   std::vector<Channel> out;
-  for (auto& channel : store_.list()) {
+  for (const auto& channel : channels) {
     if (!is_virtual(channel)) {
-      out.push_back(std::move(channel));
+      out.push_back(channel);
     }
   }
   return out;
@@ -242,12 +258,11 @@ bool MainPresenter::restore_window_size(std::pair<int, int> size) {
 
 void MainPresenter::schedule_size_restore(std::pair<int, int> size,
                                          bool delayed) {
-  Glib::signal_idle().connect_once([this, size] { restore_window_size(size); });
-  Glib::signal_timeout().connect_once(
-      [this, size] { restore_window_size(size); }, 100);
+  // Guarded: a restore still queued when the window closes is skipped.
+  bg::after(life_, {}, [this, size] { restore_window_size(size); });
+  bg::after(life_, std::chrono::milliseconds(100), [this, size] { restore_window_size(size); });
   if (delayed) {
-    Glib::signal_timeout().connect_once(
-        [this, size] { restore_window_size(size); }, 500);
+    bg::after(life_, std::chrono::milliseconds(500), [this, size] { restore_window_size(size); });
   }
 }
 
@@ -383,14 +398,7 @@ void MainPresenter::set_guide_consent(const std::string& device_base, bool agree
   settings_.guide_consent[device_base] = agreed;
   TV_LOG_INFO(log::kPresenter, "Sharing the device ID of {} for the TV guide: {}",
               device_base, agreed ? "allowed" : "not allowed");
-  try {
-    settings_.save();
-  } catch (const std::exception& exc) {
-    TV_LOG_ERROR(log::kPresenter, "Failed to persist guide consent: {}",
-                 log::describe(exc));
-    window_.show_error("Could not save settings: " + std::string(exc.what()) +
-                       "\nDetails: " + log::file_path().string());
-  }
+  save_settings();
   guide_->consent_changed();
 }
 
@@ -616,27 +624,14 @@ void MainPresenter::open_connections(ConnectionsDialog::Tab tab, Gtk::Window* pa
 }
 
 void MainPresenter::apply_jellyfin_auth(JellyfinAuth auth) {
-  try {
-    save_jellyfin_auth(auth);
-  } catch (const std::exception& exc) {
-    TV_LOG_ERROR(log::kPresenter, "Could not save the Jellyfin sign-in: {}",
-                 log::describe(exc));
-    window_.show_error("Could not save the Jellyfin sign-in: " + std::string(exc.what()) +
-                       "\nDetails: " + log::file_path().string());
-  }
+  writer_.write("jellyfin", "the Jellyfin sign-in", [auth] { save_jellyfin_auth(auth); });
   jellyfin_auth_ = auth;
   virtual_->set_provider(std::make_shared<JellyfinProvider>(std::move(auth)));
 }
 
 void MainPresenter::apply_navidrome_auth(NavidromeAuth auth) {
-  try {
-    save_navidrome_auth(auth);
-  } catch (const std::exception& exc) {
-    TV_LOG_ERROR(log::kPresenter, "Could not save the Navidrome sign-in: {}",
-                 log::describe(exc));
-    window_.show_error("Could not save the Navidrome sign-in: " + std::string(exc.what()) +
-                       "\nDetails: " + log::file_path().string());
-  }
+  writer_.write("navidrome", "the Navidrome sign-in",
+                [auth] { save_navidrome_auth(auth); });
   navidrome_auth_ = auth;
   virtual_->set_provider(std::make_shared<NavidromeProvider>(std::move(auth)));
 }
@@ -787,14 +782,18 @@ void MainPresenter::osc_toggled(bool enabled) {
   TV_LOG_DEBUG(log::kPresenter, "OSC {}", enabled ? "enabled" : "disabled");
   player_.set_osc_enabled(enabled);
   settings_.osc_enabled = enabled;
-  try {
-    settings_.save();
-  } catch (const std::exception& exc) {
-    TV_LOG_ERROR(log::kPresenter, "Failed to persist OSC setting: {}",
-                 log::describe(exc));
-    window_.show_error("Could not save settings: " + std::string(exc.what()) +
-                       "\nDetails: " + log::file_path().string());
-  }
+  save_settings();
+}
+
+void MainPresenter::save_settings() {
+  writer_.write("settings", "settings", [settings = settings_] { settings.save(); });
+}
+
+void MainPresenter::report_save_failure(const std::string& what, const std::string& message) {
+  window_.show_error("Could not save " + what + ": " + message +
+                     "\nYour changes are kept while the app runs and saved again with the "
+                     "next change.\nDetails: " +
+                     log::file_path().string());
 }
 
 void MainPresenter::fullscreen_clicked() {

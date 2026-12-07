@@ -1,6 +1,7 @@
 #pragma once
 
 #include "infra/background.hpp"
+#include "infra/ordered_writer.hpp"
 #include "model/channel.hpp"
 #include "model/hdhr_guide.hpp"
 
@@ -78,6 +79,7 @@ class GuideController {
   std::set<std::string> devices() const;
   std::set<std::string> stale_devices(std::int64_t now) const;
   void refresh(bool force = false);
+  void on_cache_loaded(GuideByDevice guides);
   void on_fetched(GuideByDevice guides);
   void save_cache();
   void apply();
@@ -94,6 +96,7 @@ class GuideController {
   bool refetch_after_ = false;
   bool force_after_ = false;
   bg::LifetimePtr life_ = bg::Lifetime::create();
+  OrderedWriter writer_;
   sigc::connection tick_;
 };
 

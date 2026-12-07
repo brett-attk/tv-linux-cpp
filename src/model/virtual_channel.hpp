@@ -205,6 +205,37 @@ void extend_schedule(VirtualChannel& channel, std::int64_t until, std::int64_t s
  */
 bool update_schedule(VirtualChannel& channel, std::int64_t now);
 
+/** Drops entries that ended over kScheduleKeepPast ago (cheap; part of update_schedule). */
+void prune_schedule(VirtualChannel& channel, std::int64_t now);
+
+/** True when update_schedule() would extend the schedule at `now`. */
+bool schedule_due(const VirtualChannel& channel, std::int64_t now);
+
+/**
+ * Planning off the UI thread. A snapshot holds what extend/truncate need --
+ * the definition, pool and cursor, and only the schedule entries the plan
+ * builds on -- so taking one never copies a year of entries. A worker plans
+ * on `channel`; apply_plan() then replaces every entry starting at `from` or
+ * later with the snapshot's schedule.
+ */
+struct PlanSnapshot {
+  VirtualChannel channel;
+  std::int64_t from = 0;
+  bool replace_all = false;  // the schedule was empty: `channel` is all of it
+};
+
+/**
+ * A snapshot for topping the schedule up (`replan_from` empty: builds on the
+ * last entry) or for truncate_schedule(channel, *replan_from) and planning
+ * again from there (holds the entries that call keeps, back to the last
+ * break before them). Prune first, so the snapshot never starts in the past.
+ */
+PlanSnapshot plan_snapshot(const VirtualChannel& channel,
+                           std::optional<std::int64_t> replan_from);
+
+/** Puts a finished plan into `channel` (schedule from `plan.from` on, and cursor). */
+void apply_plan(VirtualChannel& channel, PlanSnapshot plan);
+
 /**
  * Drops everything scheduled after what is airing at `now` (the current item
  * and its break are kept so nobody watching is cut off) and rewinds the

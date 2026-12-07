@@ -1,6 +1,7 @@
 #pragma once
 
 #include "infra/background.hpp"
+#include "infra/ordered_writer.hpp"
 #include "infra/play_options.hpp"
 #include "model/channel.hpp"
 #include "model/media_provider.hpp"
@@ -37,7 +38,8 @@ namespace tv {
  * schedule every tick and after loading, and nudged back when it drifts
  * (buffering, suspend, clock changes). Nothing can be paused or skipped.
  *
- * UI thread only; server requests and file writes run in the background.
+ * UI thread only; server requests, file writes and schedule planning (a
+ * year of entries takes tens of milliseconds) run in the background.
  */
 class VirtualController {
  public:
@@ -111,6 +113,8 @@ class VirtualController {
   const VirtualChannel* find(const std::string& vid) const;
   /** True once the channel files have been read. */
   bool ready() const { return loaded_; }
+  /** True while the channel's schedule is being planned in the background. */
+  bool planning(const std::string& vid) const { return plan_gen_.count(vid) > 0; }
 
   void tune(const Channel& channel);
   void untune();
@@ -131,6 +135,19 @@ class VirtualController {
   void refresh_pool(const std::string& vid, bool rebuild_after);
   void on_pool(const std::string& vid, std::optional<std::vector<PoolItem>> pool,
                bool unauthorized);
+  /** How plan() changes a schedule. */
+  enum class Replan {
+    TopUp,        // extend to the horizon when due (about daily)
+    FromNow,      // replan everything after what airs now (edit, rebuild)
+    AfterPinned,  // keep the coming week, replan the rest (library changed)
+  };
+  /**
+   * Plans `vid` on a worker from a small snapshot; the result comes back to
+   * on_planned(), where only the newest request for the channel is kept. A
+   * top-up that is not due, or is already being planned, does nothing.
+   */
+  void plan(const std::string& vid, Replan how);
+  void on_planned(const std::string& vid, std::uint64_t gen, PlanSnapshot done);
   void save(const std::string& vid);
   void remove_file(const std::string& vid);
   void apply();
@@ -158,6 +175,8 @@ class VirtualController {
   std::set<std::string> refreshing_;                // pool fetches in flight
   std::set<std::string> rebuild_pending_;
   std::map<std::string, std::int64_t> last_attempt_;  // pool fetch, by vid
+  std::map<std::string, std::uint64_t> plan_gen_;  // plans in flight: newest per vid
+  std::uint64_t next_plan_ = 0;
   bool loaded_ = false;                // channel files read
   std::set<std::string> forgotten_;    // removed before the files were read
 
@@ -174,18 +193,9 @@ class VirtualController {
   bool countdown_ = false;
   bool track_card_ = false;  // a music item is on with its track card
 
-  /**
-   * Orders channel file writes and deletes, which run on detached worker
-   * threads: each request takes a ticket, and a worker acts only if its
-   * ticket is still the newest for that channel, so a slow older save can
-   * never undo a newer save or a delete.
-   */
-  struct DiskLog {
-    std::mutex mutex;  // held while touching the files
-    std::uint64_t next = 0;
-    std::map<std::string, std::uint64_t> newest;  // vid -> ticket
-  };
-  std::shared_ptr<DiskLog> disk_ = std::make_shared<DiskLog>();
+  // Schedule files are written off the UI thread, newest save or delete
+  // of a channel wins.
+  OrderedWriter writer_;
 
   bg::LifetimePtr life_ = bg::Lifetime::create();
   sigc::connection tick_;

@@ -1,4 +1,5 @@
 #include "infra/background.hpp"
+#include "infra/ui_exceptions.hpp"
 #include "infra/ui_watchdog.hpp"
 #include "test_support.hpp"
 
@@ -30,7 +31,7 @@ TEST_CASE("bg::run works off the UI thread and posts back to it", "[async]") {
   REQUIRE(test::pump_until([&] { return done; }));
   REQUIRE(worker_thread != ui_thread);
   REQUIRE(callback_thread == ui_thread);
-  REQUIRE(bg::wait_for_idle(1s));
+  REQUIRE(bg::wait_for_idle(test::scaled(1s)));
   REQUIRE(logs.contains("Background task 't-roundtrip' finished in"));
 }
 
@@ -52,7 +53,7 @@ TEST_CASE("bg::run contains exceptions from workers and callbacks", "[async]") {
   auto life = bg::Lifetime::create();
   bg::run("t-throws", [] { throw std::runtime_error("worker exploded"); });
   bg::run("t-throws-odd", [] { throw 42; });
-  REQUIRE(bg::wait_for_idle(1s));
+  REQUIRE(bg::wait_for_idle(test::scaled(1s)));
   bool after = false;
   bg::post(life, [] { throw std::runtime_error("callback exploded"); });
   bg::post(life, [] { throw 7; });
@@ -72,7 +73,7 @@ TEST_CASE("bg::wait_for_idle reports tasks still running", "[async]") {
   REQUIRE(bg::in_flight() >= 1);
   REQUIRE_FALSE(bg::wait_for_idle(30ms));
   release.set_value();
-  REQUIRE(bg::wait_for_idle(1s));
+  REQUIRE(bg::wait_for_idle(test::scaled(1s)));
   REQUIRE(bg::in_flight() == 0);
 }
 
@@ -120,4 +121,37 @@ TEST_CASE("UI watchdog measures short hitches against its budget", "[async][watc
   REQUIRE(dog.late_beats() == 0);
   REQUIRE(dog.max_late_ms() == 0);
   REQUIRE(dog.budget() == 50ms);
+}
+
+TEST_CASE("exceptions escaping a UI handler are logged and the loop goes on",
+          "[async][exceptions]") {
+  test::LogCapture logs;
+  Glib::init();
+  tv::install_ui_exception_handler();
+  tv::install_ui_exception_handler();  // idempotent
+  bool after = false;
+  Glib::signal_idle().connect_once([] { throw std::runtime_error("handler broke"); });
+  Glib::signal_idle().connect_once([&] { after = true; });
+  REQUIRE(test::pump_until([&] { return after; }, 1s));
+  REQUIRE(logs.contains("Unhandled error in a UI event handler: "));
+  REQUIRE(logs.contains("handler broke"));
+}
+
+TEST_CASE("deferred UI callbacks are skipped once their owner is gone", "[async][after]") {
+  test::LogCapture logs;
+  Glib::init();
+  auto life = tv::bg::Lifetime::create();
+  int idle_runs = 0;
+  int timed_runs = 0;
+  tv::bg::after(life, {}, [&] { ++idle_runs; });
+  tv::bg::after(life, 30ms, [&] { ++timed_runs; });
+  tv::bg::after(life, {}, [] { throw std::runtime_error("deferred broke"); });
+  REQUIRE(test::pump_until([&] { return timed_runs == 1; }, 1s));
+  REQUIRE(idle_runs == 1);
+  REQUIRE(logs.contains("Deferred UI callback failed: "));
+
+  tv::bg::after(life, 20ms, [&] { ++timed_runs; });
+  life->end();  // the owner goes away before the timer fires
+  test::pump_for(60ms);
+  REQUIRE(timed_runs == 1);
 }

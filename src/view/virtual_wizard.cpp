@@ -619,7 +619,10 @@ void VirtualWizard::on_response_early(int response) {
 
 void VirtualWizard::go(int step) {
   step_ = std::clamp(step, first_step_, kStepCount - 1);
-  stack_.set_visible_child(*stack_.get_children().at(static_cast<size_t>(step_)));
+  const auto pages = stack_.get_children();  // one per step, built in the constructor
+  if (static_cast<size_t>(step_) < pages.size()) {
+    stack_.set_visible_child(*pages[static_cast<size_t>(step_)]);
+  }
   for (int i = 0; i < kStepCount; ++i) {
     const std::string name = Glib::Markup::escape_text(kStepNames[i]);
     step_labels_[static_cast<size_t>(i)]->set_markup(

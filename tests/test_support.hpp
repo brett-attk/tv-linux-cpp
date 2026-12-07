@@ -7,6 +7,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <functional>
@@ -72,9 +73,8 @@ class LogCapture {
   std::shared_ptr<StringSink> sink_ = std::make_shared<StringSink>();
 };
 
-/** Runs the default GLib main context until `done()` or the timeout. */
-inline bool pump_until(const std::function<bool()>& done,
-                       std::chrono::milliseconds timeout = std::chrono::seconds(3)) {
+/** Runs the default GLib main context until `done()` or exactly `timeout`. */
+inline bool pump_until_exact(const std::function<bool()>& done, std::chrono::milliseconds timeout) {
   Glib::init();
   auto ctx = Glib::MainContext::get_default();
   const auto deadline = std::chrono::steady_clock::now() + timeout;
@@ -89,9 +89,29 @@ inline bool pump_until(const std::function<bool()>& done,
   return true;
 }
 
-/** Runs the main context for a fixed time. */
+/**
+ * An upper bound on how long to wait for something, stretched by
+ * TV_CPP_TEST_TIME_SCALE (sanitizer builds run threads several times slower).
+ * Only for limits that a passing test never reaches.
+ */
+inline std::chrono::milliseconds scaled(std::chrono::milliseconds limit) {
+  static const double scale = [] {
+    const char* value = std::getenv("TV_CPP_TEST_TIME_SCALE");
+    const double parsed = value ? std::atof(value) : 1.0;
+    return parsed >= 1.0 ? parsed : 1.0;
+  }();
+  return std::chrono::milliseconds(static_cast<long long>(static_cast<double>(limit.count()) * scale));
+}
+
+/** Pumps the default GLib main context until `done()` or (scaled) `timeout`. */
+inline bool pump_until(const std::function<bool()>& done,
+                       std::chrono::milliseconds timeout = std::chrono::seconds(3)) {
+  return pump_until_exact(done, scaled(timeout));
+}
+
+/** Runs the main context for a fixed time (never scaled). */
 inline void pump_for(std::chrono::milliseconds duration) {
-  pump_until([] { return false; }, duration);
+  pump_until_exact([] { return false; }, duration);
 }
 
 /** A fresh directory under the system temp dir, removed afterwards. */
