@@ -76,9 +76,9 @@ ctest --test-dir build --output-on-failure
 
 `run.sh` starts the app with X11 embedding enabled (needed for video on Wayland).
 
-On first launch the channel list is empty. Add channels with
-**Settings → Add Channel…** or from your tuner under
-**Settings → Manage Connections…** (HDHomeRun tab).
+On first launch the channel list is empty. Add live TV channels from your
+tuner under **Settings → Manage Connections…** (HDHomeRun tab), or make
+scheduled channels with **Settings → Add Virtual Channel…**.
 Your list is saved only on this machine (see [Where data is stored](#where-data-is-stored)).
 
 **Later launches:** from the project directory, run `./run.sh` again
@@ -145,7 +145,6 @@ before launching.
 | Action | UI | Keys |
 |--------|----|------|
 | Play / Stop | Play icon on selected row | — |
-| Add channel | Settings → Add Channel… | — |
 | About | Settings → About | — |
 | Favorite / Edit / Remove | Right-click channel | — |
 | Set up HDHomeRun, Jellyfin, Navidrome | Settings → Manage Connections… | — |

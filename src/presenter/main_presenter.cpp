@@ -345,37 +345,6 @@ void MainPresenter::change_channel(int delta) {
 
 void MainPresenter::show_about_dialog() { show_about(window_); }
 
-void MainPresenter::add_channel() {
-  ChannelDialog dialog(window_, "Add Channel");
-  while (true) {
-    const int response = dialog.run();
-    if (response != Gtk::RESPONSE_OK) {
-      break;
-    }
-    auto values = dialog.get_values();
-    if (!values) {
-      continue;
-    }
-    auto [channel, err] = try_store_write<Channel>(
-        [&] { return store_.add(values->first, values->second); });
-    if (err) {
-      TV_LOG_ERROR(log::kPresenter, "Failed to save new channel: {}",
-                   err->what());
-      window_.show_error("Could not save channel: " + std::string(err->what()) +
-                         "\nDetails: " + log::file_path().string());
-      break;
-    }
-    if (channel) {
-      TV_LOG_INFO(log::kPresenter, "Added channel '{}' ({})", channel->name,
-                  channel->id);
-      reload_list(channel->id);
-      play_channel(*channel);
-    }
-    break;
-  }
-  dialog.hide();
-}
-
 bool MainPresenter::add_hdhr_channels(const std::vector<HdhrChannel>& selected,
                                       const std::optional<std::string>& device_base,
                                       bool share) {

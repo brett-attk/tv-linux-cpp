@@ -146,7 +146,6 @@ Gtk::MenuBar* MainWindow::build_menu_bar() {
       "Make a TV-style channel from Jellyfin or a radio-style channel from Navidrome that "
       "plays on a schedule",
       &MainPresenter::add_virtual_channel);
-  add("Add Channel…", "Add a channel by its stream address", &MainPresenter::add_channel);
   separator();
 
   add("Refresh Guide and Signal Data",

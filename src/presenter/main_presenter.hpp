@@ -31,7 +31,6 @@ class MainPresenter {
   void play_requested(const std::string& channel_id);
   void stop_playback();
   void change_channel(int delta);
-  void add_channel();
   /** Settings → Manage Connections…: HDHomeRun, Jellyfin and Navidrome. */
   void manage_connections();
   /** Settings → Refresh Guide and Signal Data. */
