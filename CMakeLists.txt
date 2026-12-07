@@ -103,6 +103,8 @@ add_executable(tv-cpp
   src/view/channel_list.cpp
   src/view/playback_bar.cpp
   src/view/dialogs.cpp
+  src/view/connection_panel.cpp
+  src/view/connections_dialog.cpp
   src/view/import_dialog.cpp
   src/view/server_dialog.cpp
   src/view/virtual_wizard.cpp

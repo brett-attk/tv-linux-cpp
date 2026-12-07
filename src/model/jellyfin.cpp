@@ -94,7 +94,7 @@ auto translate(Fn fn, const char* unauthorized_message) -> decltype(fn()) {
 }
 
 constexpr const char* kSessionExpired =
-    "Jellyfin no longer accepts this sign-in. Sign in again under Settings → Jellyfin Server…";
+    "Jellyfin no longer accepts this sign-in. Sign in again under Settings → Manage Connections… (Jellyfin)";
 
 // User data stays on: Jellyfin (10.11) only fills in RecursiveItemCount (a
 // series' episode count) when it is. Nothing is written; it is only read.
@@ -421,7 +421,7 @@ JellyfinAuth JellyfinClient::sign_in(const std::string& server_url, const std::s
 
 json JellyfinClient::get(const std::string& path_and_query) const {
   if (!auth_.signed_in()) {
-    throw JellyfinError("Not signed in to Jellyfin. Use Settings → Jellyfin Server…", false,
+    throw JellyfinError("Not signed in to Jellyfin. Use Settings → Manage Connections… (Jellyfin)", false,
                         true);
   }
   HttpRequest request;

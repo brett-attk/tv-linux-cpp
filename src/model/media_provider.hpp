@@ -60,7 +60,7 @@ class MediaProvider {
   virtual Provider kind() const = 0;
   /** "Jellyfin", "Navidrome". */
   virtual std::string service_name() const = 0;
-  /** "Settings → Jellyfin Server…". */
+  /** "Settings → Manage Connections… (Jellyfin)". */
   virtual std::string sign_in_hint() const = 0;
   virtual bool signed_in() const = 0;
 

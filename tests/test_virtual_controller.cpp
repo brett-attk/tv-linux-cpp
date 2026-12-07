@@ -452,7 +452,7 @@ TEST_CASE("music plays with its cover and a track card, then a station ID break"
   ctl.tune(music_row());
   REQUIRE(h.plays.empty());
   REQUIRE(h.cards.back().find("SIGN IN TO NAVIDROME") != std::string::npos);
-  REQUIRE(h.cards.back().find("Navidrome Server") != std::string::npos);
+  REQUIRE(h.cards.back().find("Manage Connections") != std::string::npos);
 
   ctl.set_provider(h.music());
   REQUIRE(h.plays.size() == 1);

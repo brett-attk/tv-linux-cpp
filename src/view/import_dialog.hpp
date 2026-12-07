@@ -1,12 +1,10 @@
 #pragma once
 
-#include "infra/background.hpp"
 #include "model/hdhomerun.hpp"
-#include "model/hdhr_discover.hpp"
+#include "view/connection_panel.hpp"
 
-#include <atomic>
+#include <functional>
 #include <map>
-#include <memory>
 #include <optional>
 #include <set>
 #include <string>
@@ -16,62 +14,66 @@
 
 namespace tv {
 
-class HdhrImportDialog : public Gtk::Dialog {
+/**
+ * The HDHomeRun tab of Manage Connections: pick a tuner found on the LAN (or
+ * type its address), fetch its lineup, add channels, and choose whether its
+ * device ID may be shared for the online TV guide. Tuners whose channels are
+ * already in the list are shown first, so their lineup and consent can be
+ * revisited.
+ */
+class HdhrPanel : public ConnectionPanel {
  public:
-  /** `guide_consent`: saved answers per device base URL (see AppSettings). */
-  explicit HdhrImportDialog(Gtk::Window& parent,
-                            const std::vector<std::string>& existing_urls = {},
-                            std::map<std::string, bool> guide_consent = {});
-  ~HdhrImportDialog() override;
+  struct Config {
+    /** Stream URLs of the channels already in the list. */
+    std::vector<std::string> existing_urls;
+    /** Saved answers per device base URL (see AppSettings::guide_consent). */
+    std::map<std::string, bool> guide_consent;
+    /**
+     * UI thread: add `channels` (may be empty) and, when `device_base` is set,
+     * save whether it may share its device ID. False if nothing was saved.
+     */
+    std::function<bool(const std::vector<HdhrChannel>& channels,
+                       const std::optional<std::string>& device_base, bool share)>
+        on_add;
+  };
 
-  std::vector<HdhrChannel> get_selected_channels() const;
-  /** The device whose lineup was fetched ("http://192.168.1.27"), if any. */
-  const std::optional<std::string>& device_base() const { return device_base_; }
-  /** The "share device ID" toggle: may device_base() get the online guide? */
-  bool share_device_id() const { return share_switch_.get_active(); }
+  explicit HdhrPanel(Config config);
+
+ protected:
+  std::vector<Server> servers_in_use() const override;
+  bool busy() const override { return fetching_; }
 
  private:
-  void on_destroyed();
+  std::set<std::string> devices_in_use() const;
+  void update_header();
   void on_fetch_clicked();
   void on_fetch_failed(const std::string& message);
-  void on_fetch_ok(const std::vector<HdhrChannel>& channels);
+  void on_fetch_ok(std::vector<HdhrChannel> channels);
   void clear_list();
   void populate_list();
   void set_all_checks(bool active);
-  void update_ok_sensitivity();
-  void start_discovery();
-  void on_discovery_done(std::vector<HdhrDevice> devices,
-                         const std::string& error);
-  void on_device_changed();
-  /** Sets the one-line status; `details` (or the text) becomes its tooltip. */
-  void set_status(const std::string& text, const std::string& details = "");
+  void update_add_button();
+  void on_add_clicked();
+  std::vector<HdhrChannel> selected_channels() const;
+  bool saved_consent() const;
+  bool share_device_id() const { return share_switch_.get_active(); }
   /** Explains what the device ID is shared for, and what is lost without it. */
   void show_share_info();
-  bool saved_consent() const;
 
+  Config config_;
   std::set<std::string> existing_urls_;
-  std::map<std::string, bool> guide_consent_;
-  std::optional<std::string> device_base_;
+  std::optional<std::string> device_base_;  // whose lineup is shown
   std::vector<HdhrChannel> channels_;
   std::vector<Gtk::CheckButton*> checks_;
   bool fetching_ = false;
-  bg::LifetimePtr life_ = bg::Lifetime::create();
-  std::vector<HdhrDevice> devices_;
-  bool discovering_ = false;
-  bool filling_combo_ = false;
 
-  Gtk::ComboBoxText device_combo_;
-  Gtk::Button scan_btn_{"Scan"};
-
-  Gtk::Entry url_entry_;
-  Gtk::Button fetch_btn_{"Fetch"};
-  Gtk::Label status_label_;
+  Gtk::Button fetch_btn_{"Fetch lineup"};
   Gtk::Button select_all_btn_{"Select all"};
   Gtk::Button select_none_btn_{"Select none"};
   Gtk::ListBox list_box_;
   Gtk::Switch share_switch_;
   Gtk::Button share_info_btn_;
-  Gtk::Button* ok_btn_ = nullptr;
+  Gtk::Button add_btn_{"Add selected"};
 };
 
 }  // namespace tv

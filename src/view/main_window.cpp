@@ -137,31 +137,23 @@ Gtk::MenuBar* MainWindow::build_menu_bar() {
     settings_menu->append(*Gtk::manage(new Gtk::SeparatorMenuItem()));
   };
 
-  // Grouped by source, in the same order as the channel list: virtual
-  // channels (Jellyfin), music channels (Navidrome), then HDHomeRun, then
-  // any stream by address.
+  add("Manage Connections…",
+      "Set up or change your HDHomeRun, Jellyfin and Navidrome connections",
+      &MainPresenter::manage_connections);
+  separator();
+
   add("New Virtual Channel…",
       "Make a TV-style channel that plays shows and movies from Jellyfin on a schedule",
       &MainPresenter::new_virtual_channel);
-  add("Jellyfin Server…", "Sign in to or out of your Jellyfin server",
-      &MainPresenter::jellyfin_server);
-  separator();
-
   add("New Music Channel…",
       "Make a radio-style channel that plays music from Navidrome on a schedule",
       &MainPresenter::new_music_channel);
-  add("Navidrome Server…", "Sign in to or out of your Navidrome music server",
-      &MainPresenter::navidrome_server);
+  add("Add Channel…", "Add a channel by its stream address", &MainPresenter::add_channel);
   separator();
 
-  add("Import from HDHomeRun…", "Add channels from an HDHomeRun tuner's lineup",
-      &MainPresenter::import_channels);
   add("Refresh Guide and Signal Data",
       "Download the TV guide and read signal levels from the HDHomeRun now",
       &MainPresenter::refresh_channel_data);
-  separator();
-
-  add("Add Channel…", "Add a channel by its stream address", &MainPresenter::add_channel);
   separator();
 
   add("About", nullptr, &MainPresenter::show_about_dialog);

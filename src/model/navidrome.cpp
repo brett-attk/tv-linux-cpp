@@ -120,7 +120,7 @@ NavidromeTransport default_transport() {
 }
 
 constexpr const char* kSessionRejected =
-    "Navidrome no longer accepts this sign-in. Sign in again under Settings → Navidrome Server…";
+    "Navidrome no longer accepts this sign-in. Sign in again under Settings → Manage Connections… (Navidrome)";
 
 /** Throws NavidromeError for a failed Subsonic reply; returns the response object. */
 json check_reply(const json& reply, const char* unauthorized_message) {
@@ -450,7 +450,7 @@ std::string NavidromeClient::rest_url(const std::string& method,
 json NavidromeClient::call(const std::string& method, const std::string& params,
                            const char* rejected) const {
   if (!auth_.signed_in()) {
-    throw NavidromeError("Not signed in to Navidrome. Use Settings → Navidrome Server…", false,
+    throw NavidromeError("Not signed in to Navidrome. Use Settings → Manage Connections… (Navidrome)", false,
                          true);
   }
   HttpRequest request;

@@ -8,11 +8,13 @@
 #include "presenter/guide_controller.hpp"
 #include "presenter/signal_controller.hpp"
 #include "presenter/virtual_controller.hpp"
+#include "view/connections_dialog.hpp"
 
 #include <memory>
 #include <optional>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include <gdkmm.h>
 
@@ -30,7 +32,8 @@ class MainPresenter {
   void stop_playback();
   void change_channel(int delta);
   void add_channel();
-  void import_channels();
+  /** Settings → Manage Connections…: HDHomeRun, Jellyfin and Navidrome. */
+  void manage_connections();
   /** Settings → Refresh Guide and Signal Data. */
   void refresh_channel_data();
   void edit_channel();
@@ -38,12 +41,8 @@ class MainPresenter {
   void remove_channel();
   /** Context menu → Rebuild Schedule (virtual channels). */
   void rebuild_schedule();
-  /** Settings → Jellyfin Server…: sign in or out. */
-  void jellyfin_server();
   /** Settings → New Virtual Channel… (video, from Jellyfin) */
   void new_virtual_channel();
-  /** Settings → Navidrome Server…: sign in or out. */
-  void navidrome_server();
   /** Settings → New Music Channel… (from Navidrome) */
   void new_music_channel();
   /** View → TV Guide (G). */
@@ -56,6 +55,16 @@ class MainPresenter {
   void fullscreen_clicked();
 
  private:
+  /** Manage Connections, opened on `tab`. */
+  void open_connections(ConnectionsDialog::Tab tab);
+  ServerLoginPanel::State jellyfin_state() const;
+  ServerLoginPanel::State navidrome_state() const;
+  /** Saves a sign-in (or sign-out) and hands it to the virtual channels. */
+  void apply_jellyfin_auth(JellyfinAuth auth);
+  void apply_navidrome_auth(NavidromeAuth auth);
+  /** The HDHomeRun tab's Add/Save: adds channels and saves the guide consent. */
+  bool add_hdhr_channels(const std::vector<HdhrChannel>& selected,
+                         const std::optional<std::string>& device_base, bool share);
   /** Saves whether `device_base` may share its ID for the online TV guide. */
   void set_guide_consent(const std::string& device_base, bool agreed);
   void on_video_realize();

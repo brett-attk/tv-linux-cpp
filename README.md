@@ -77,7 +77,8 @@ ctest --test-dir build --output-on-failure
 `run.sh` starts the app with X11 embedding enabled (needed for video on Wayland).
 
 On first launch the channel list is empty. Add channels with
-**Settings → Add Channel…** or **Settings → Import from HDHomeRun…**.
+**Settings → Add Channel…** or from your tuner under
+**Settings → Manage Connections…** (HDHomeRun tab).
 Your list is saved only on this machine (see [Where data is stored](#where-data-is-stored)).
 
 **Later launches:** from the project directory, run `./run.sh` again
@@ -147,7 +148,7 @@ before launching.
 | Add channel | Settings → Add Channel… | — |
 | About | Settings → About | — |
 | Favorite / Edit / Remove | Right-click channel | — |
-| Import HDHomeRun | Settings → Import from HDHomeRun… | — |
+| Set up HDHomeRun, Jellyfin, Navidrome | Settings → Manage Connections… | — |
 | Refresh TV guide and signal levels | Settings → Refresh Guide and Signal Data | — |
 | What's playing | Hover the ⓘ icon in the playback bar | — |
 | Previous / next | Prev / Next | Page Up / Page Down |
@@ -158,19 +159,34 @@ before launching.
 | Subtitles (off at start) | — | `j` cycles tracks, `v` shows/hides |
 | TV Guide | View → TV Guide | `g` (in the guide: arrows, Page Up/Down for days, Enter tunes, Esc closes) |
 | New virtual channel | Settings → New Virtual Channel… | — |
-| Jellyfin sign-in / sign-out | Settings → Jellyfin Server… | — |
 | New music channel | Settings → New Music Channel… | — |
-| Navidrome sign-in / sign-out | Settings → Navidrome Server… | — |
 | Replan a virtual or music channel | Right-click → Rebuild Schedule | — |
+
+### Manage Connections
+
+**Settings → Manage Connections…** sets up all three sources in one window,
+with a tab each for **HDHomeRun**, **Jellyfin** and **Navidrome**. Every tab
+works the same way: the top line says what is connected now, the network is
+scanned the first time the tab is shown (**Scan** searches again), and
+connections already in use are listed first, marked **(in use)**. Picking a
+server fills in its address; you can also type one. Changes apply at once,
+so set up as many as you like, then **Close**. Come back any time to sign in
+again, sign out, add more channels or change the guide setting.
 
 ### HDHomeRun import
 
-1. Open **Settings → Import from HDHomeRun…**
-2. Enter the device address (examples: `192.168.1.27`, `http://hdhomerun.local`, or `http://192.168.1.27/lineup.json`)
-3. Click **Fetch** to load the lineup
+1. Open **Settings → Manage Connections…** (HDHomeRun tab)
+2. Pick the tuner found on your network, or enter its address (examples: `192.168.1.27`, `http://hdhomerun.local`, or `http://192.168.1.27/lineup.json`)
+3. Click **Fetch lineup** to load its channels
 4. Check the channels to add, then **Add selected**
 
 Channels already in your list (same stream URL) are marked and skipped.
+
+The TV guide for a tuner's channels is opt-in: turn on **Share this tuner's
+device ID to get the TV guide** (the ⓘ button explains why). It sends the
+tuner's guide code to SiliconDust's guide service; without it, live TV and
+signal levels still work but there are no listings. To change it later,
+fetch the tuner's lineup again, flip the switch and click **Save**.
 
 ### Virtual channels
 
@@ -180,8 +196,9 @@ moment, partway through if it already started. Like real TV, it can't be
 paused, rewound or skipped (the row shows a TV icon, and the playback bar
 shows **LIVE**).
 
-1. **Settings → Jellyfin Server…**: pick the server found on your network
-   (or type its address, e.g. `192.168.1.40:8096`) and sign in.
+1. **Settings → Manage Connections…** (Jellyfin tab): pick the server found
+   on your network (or type its address, e.g. `192.168.1.40:8096`) and sign
+   in.
 2. **Settings → New Virtual Channel…**: choose what to air (TV shows, movies, a
    movie genre, or a collection/playlist), tick the ones you want, then
    name the channel and choose the order:
@@ -215,7 +232,8 @@ can't be paused or skipped. The row shows headphones and sits in the
 picture and a panel on the right shows the title, artist and album, a
 progress bar, and the next three songs.
 
-1. **Settings → Navidrome Server…**: pick the server found on your network
+1. **Settings → Manage Connections…** (Navidrome tab): pick the server found
+   on your network
    (or type its address, e.g. `192.168.1.40:4533`, or the address you open
    Navidrome at in a browser) and sign in. Navidrome doesn't announce
    itself, so the app looks for its default port, 4533, on your local
@@ -280,11 +298,11 @@ for thresholds and override env vars. This is **not** part of normal `ctest`.
 | Black video / no picture | Launch with `./run.sh` (forces X11). Plain Wayland without X11 embedding will not work |
 | Import / network errors | Details are written to `~/.local/state/tv-cpp/tv-cpp.log`; rerun with `TV_CPP_LOG=debug,net=trace` for request-level detail |
 | Playback problems | Rerun with `TV_CPP_LOG=debug,libmpv=debug` to capture mpv's own output |
-| Virtual channel shows "Sign in to Jellyfin" | **Settings → Jellyfin Server…**; the saved sign-in was rejected or removed |
+| Virtual channel shows "Sign in to Jellyfin" | **Settings → Manage Connections…** (Jellyfin tab); the saved sign-in was rejected or removed |
 | Virtual channel shows "Off the air" or the wrong program | Rerun with `TV_CPP_LOG=info,virtual=debug,jellyfin=debug`; the log shows what was scheduled, when it was tuned and any drift corrections |
 | Wizard lists are empty or wrong | Same log settings plus `ui=debug`; each library listing is logged with its size and time |
 | Navidrome server not found by Scan | It must listen on port 4533 on your local subnet; otherwise type its address. `TV_CPP_LOG=info,navidrome=debug` logs what the scan found |
-| Music channel shows "Sign in to Navidrome" | **Settings → Navidrome Server…**; the saved sign-in was rejected or removed. Accounts that sign in through LDAP can't use the token method |
+| Music channel shows "Sign in to Navidrome" | **Settings → Manage Connections…** (Navidrome tab); the saved sign-in was rejected or removed. Accounts that sign in through LDAP can't use the token method |
 | Music plays but no cover shows | Rerun with `TV_CPP_LOG=info,virtual=debug,navidrome=debug,libmpv=debug`; the album may have no cover art in Navidrome |
 
 ```bash

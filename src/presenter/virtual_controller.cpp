@@ -128,7 +128,8 @@ std::string VirtualController::service_name(const VirtualChannelDef& def) const 
 }
 
 std::string VirtualController::sign_in_hint(const VirtualChannelDef& def) const {
-  return std::string("Settings \xe2\x86\x92 ") + service_name(def) + " Server\xe2\x80\xa6";
+  return std::string("Settings \xe2\x86\x92 Manage Connections\xe2\x80\xa6 (") + service_name(def) +
+         ")";
 }
 
 void VirtualController::set_channels(const std::vector<Channel>& channels) {

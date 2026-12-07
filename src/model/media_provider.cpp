@@ -7,8 +7,8 @@
 namespace tv {
 namespace {
 
-constexpr const char* kJellyfinHint = "Settings \xe2\x86\x92 Jellyfin Server\xe2\x80\xa6";
-constexpr const char* kNavidromeHint = "Settings \xe2\x86\x92 Navidrome Server\xe2\x80\xa6";
+constexpr const char* kJellyfinHint = "Settings \xe2\x86\x92 Manage Connections\xe2\x80\xa6 (Jellyfin)";
+constexpr const char* kNavidromeHint = "Settings \xe2\x86\x92 Manage Connections\xe2\x80\xa6 (Navidrome)";
 
 template <typename Error>
 ProviderError to_provider_error(const Error& exc) {

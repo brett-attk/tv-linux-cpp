@@ -6,8 +6,7 @@
 #include "view/channel_list.hpp"
 #include "view/dialogs.hpp"
 #include "view/guide_grid.hpp"
-#include "view/import_dialog.hpp"
-#include "view/server_dialog.hpp"
+#include "view/connections_dialog.hpp"
 #include "view/virtual_wizard.hpp"
 #include "view/main_window.hpp"
 #include "view/playback_bar.hpp"
@@ -377,22 +376,14 @@ void MainPresenter::add_channel() {
   dialog.hide();
 }
 
-void MainPresenter::import_channels() {
-  std::vector<std::string> urls;
-  for (const auto& c : store_.list()) {
-    urls.push_back(c.url);
-  }
-  HdhrImportDialog dialog(window_, urls, settings_.guide_consent);
-  const int response = dialog.run();
-  auto selected = response == Gtk::RESPONSE_OK ? dialog.get_selected_channels()
-                                               : std::vector<HdhrChannel>{};
-  dialog.hide();
-  if (response == Gtk::RESPONSE_OK && dialog.device_base()) {
-    set_guide_consent(*dialog.device_base(), dialog.share_device_id());
+bool MainPresenter::add_hdhr_channels(const std::vector<HdhrChannel>& selected,
+                                      const std::optional<std::string>& device_base,
+                                      bool share) {
+  if (device_base) {
+    set_guide_consent(*device_base, share);
   }
   if (selected.empty()) {
-    TV_LOG_DEBUG(log::kPresenter, "Import dialog closed without a selection");
-    return;
+    return true;
   }
   auto [result, err] = try_store_write<std::string>([&] {
     std::string id;
@@ -402,17 +393,15 @@ void MainPresenter::import_channels() {
     return id;
   });
   if (err) {
-    TV_LOG_ERROR(log::kPresenter, "Failed while importing channels: {}",
-                 err->what());
-    window_.show_error("Could not save imported channels: " +
-                       std::string(err->what()) + "\nDetails: " +
-                       log::file_path().string());
+    TV_LOG_ERROR(log::kPresenter, "Failed while importing channels: {}", err->what());
+    window_.show_error("Could not save imported channels: " + std::string(err->what()) +
+                       "\nDetails: " + log::file_path().string());
     reload_list(std::nullopt);
-    return;
+    return false;
   }
-  TV_LOG_INFO(log::kPresenter, "Imported {} HDHomeRun channel(s)",
-              selected.size());
+  TV_LOG_INFO(log::kPresenter, "Imported {} HDHomeRun channel(s)", selected.size());
   reload_list(result);
+  return true;
 }
 
 void MainPresenter::set_guide_consent(const std::string& device_base, bool agreed) {
@@ -551,48 +540,107 @@ void MainPresenter::remove_channel() {
   reload_list(select_id);
 }
 
-void MainPresenter::jellyfin_server() {
-  ServerLoginDialog::Config config;
-  config.service = "Jellyfin";
-  config.placeholder = "http://192.168.1.40:8096";
-  config.purpose = "Sign in to use your Jellyfin library for virtual channels.";
-  config.signed_in = jellyfin_auth_.signed_in();
-  config.server_url = jellyfin_auth_.server_url;
-  config.server_name = jellyfin_auth_.server_name;
-  config.user_name = jellyfin_auth_.user_name;
-  config.discover = [] {
-    std::vector<ServerLoginDialog::Server> out;
+void MainPresenter::manage_connections() { open_connections(ConnectionsDialog::Tab::HdHomeRun); }
+
+ServerLoginPanel::State MainPresenter::jellyfin_state() const {
+  return {jellyfin_auth_.signed_in(), jellyfin_auth_.server_url, jellyfin_auth_.server_name,
+          jellyfin_auth_.user_name};
+}
+
+ServerLoginPanel::State MainPresenter::navidrome_state() const {
+  return {navidrome_auth_.signed_in(), navidrome_auth_.server_url, navidrome_auth_.server_name,
+          navidrome_auth_.user};
+}
+
+void MainPresenter::open_connections(ConnectionsDialog::Tab tab) {
+  HdhrPanel::Config hdhr;
+  for (const auto& c : store_.list()) {
+    hdhr.existing_urls.push_back(c.url);
+  }
+  hdhr.guide_consent = settings_.guide_consent;
+  hdhr.on_add = [this](const std::vector<HdhrChannel>& selected,
+                       const std::optional<std::string>& device_base, bool share) {
+    return add_hdhr_channels(selected, device_base, share);
+  };
+
+  ServerLoginPanel::Config jellyfin;
+  jellyfin.service = "Jellyfin";
+  jellyfin.placeholder = "http://192.168.1.40:8096";
+  jellyfin.purpose = "Sign in to use your Jellyfin library for virtual channels.";
+  jellyfin.state = jellyfin_state();
+  jellyfin.discover = [] {
+    std::vector<ConnectionPanel::Server> out;
     for (const auto& server : discover_jellyfin_servers()) {
-      out.push_back({server.label(), server.address});
+      out.push_back({server.label(), server.address, ""});
     }
     return out;
   };
-  config.normalize = [](const std::string& url) { return normalize_jellyfin_url(url); };
-  // Written on the dialog's worker before it reports success; read after run().
-  auto signed_in = std::make_shared<JellyfinAuth>();
-  config.sign_in = [signed_in, device = jellyfin_auth_.device_id](
-                       const std::string& server, const std::string& user,
-                       const std::string& password) {
-    *signed_in = JellyfinClient::sign_in(server, user, password, device);
+  jellyfin.normalize = [](const std::string& url) { return normalize_jellyfin_url(url); };
+  // Written on the panel's worker before it reports success; read on the UI thread.
+  auto jf_signed_in = std::make_shared<JellyfinAuth>();
+  jellyfin.sign_in = [jf_signed_in, device = jellyfin_auth_.device_id](
+                         const std::string& server, const std::string& user,
+                         const std::string& password) {
+    *jf_signed_in = JellyfinClient::sign_in(server, user, password, device);
   };
-  ServerLoginDialog dialog(window_, std::move(config));
-  const int response = dialog.run();
-  dialog.hide();
-  JellyfinAuth auth;
-  if (response == Gtk::RESPONSE_OK) {
-    auth = *signed_in;
-  } else if (response == ServerLoginDialog::kSignOut) {
+  jellyfin.on_signed_in = [this, jf_signed_in] {
+    apply_jellyfin_auth(*jf_signed_in);
+    return jellyfin_state();
+  };
+  jellyfin.on_sign_out = [this] {
     const JellyfinAuth old = jellyfin_auth_;
     bg::run("jf-sign-out", [old] { JellyfinClient(old).sign_out(); });
     // Keep the address, name and device id so signing in again is quick.
+    JellyfinAuth auth;
     auth.server_url = old.server_url;
     auth.server_name = old.server_name;
     auth.user_name = old.user_name;
     auth.device_id = old.device_id;
     TV_LOG_INFO(log::kPresenter, "Signed out of Jellyfin");
-  } else {
-    return;
-  }
+    apply_jellyfin_auth(std::move(auth));
+    return jellyfin_state();
+  };
+
+  ServerLoginPanel::Config navidrome;
+  navidrome.service = "Navidrome";
+  navidrome.placeholder = "http://192.168.1.40:4533";
+  navidrome.purpose = "Sign in to use your Navidrome library for music channels.";
+  navidrome.state = navidrome_state();
+  navidrome.discover = [] {
+    std::vector<ConnectionPanel::Server> out;
+    for (const auto& server : discover_navidrome_servers()) {
+      out.push_back({server.label(), server.address, ""});
+    }
+    return out;
+  };
+  navidrome.normalize = [](const std::string& url) { return normalize_navidrome_url(url); };
+  auto nd_signed_in = std::make_shared<NavidromeAuth>();
+  navidrome.sign_in = [nd_signed_in](const std::string& server, const std::string& user,
+                                     const std::string& password) {
+    *nd_signed_in = NavidromeClient::sign_in(server, user, password);
+  };
+  navidrome.on_signed_in = [this, nd_signed_in] {
+    apply_navidrome_auth(*nd_signed_in);
+    return navidrome_state();
+  };
+  navidrome.on_sign_out = [this] {
+    // Subsonic has no sessions to end: forgetting the token is signing out.
+    NavidromeAuth auth;
+    auth.server_url = navidrome_auth_.server_url;
+    auth.server_name = navidrome_auth_.server_name;
+    auth.user = navidrome_auth_.user;
+    TV_LOG_INFO(log::kPresenter, "Signed out of Navidrome");
+    apply_navidrome_auth(std::move(auth));
+    return navidrome_state();
+  };
+
+  ConnectionsDialog dialog(window_, std::move(hdhr), std::move(jellyfin), std::move(navidrome),
+                           tab);
+  dialog.run();
+  dialog.hide();
+}
+
+void MainPresenter::apply_jellyfin_auth(JellyfinAuth auth) {
   try {
     save_jellyfin_auth(auth);
   } catch (const std::exception& exc) {
@@ -605,43 +653,7 @@ void MainPresenter::jellyfin_server() {
   virtual_->set_provider(std::make_shared<JellyfinProvider>(std::move(auth)));
 }
 
-void MainPresenter::navidrome_server() {
-  ServerLoginDialog::Config config;
-  config.service = "Navidrome";
-  config.placeholder = "http://192.168.1.40:4533";
-  config.purpose = "Sign in to use your Navidrome library for music channels.";
-  config.signed_in = navidrome_auth_.signed_in();
-  config.server_url = navidrome_auth_.server_url;
-  config.server_name = navidrome_auth_.server_name;
-  config.user_name = navidrome_auth_.user;
-  config.discover = [] {
-    std::vector<ServerLoginDialog::Server> out;
-    for (const auto& server : discover_navidrome_servers()) {
-      out.push_back({server.label(), server.address});
-    }
-    return out;
-  };
-  config.normalize = [](const std::string& url) { return normalize_navidrome_url(url); };
-  auto signed_in = std::make_shared<NavidromeAuth>();
-  config.sign_in = [signed_in](const std::string& server, const std::string& user,
-                               const std::string& password) {
-    *signed_in = NavidromeClient::sign_in(server, user, password);
-  };
-  ServerLoginDialog dialog(window_, std::move(config));
-  const int response = dialog.run();
-  dialog.hide();
-  NavidromeAuth auth;
-  if (response == Gtk::RESPONSE_OK) {
-    auth = *signed_in;
-  } else if (response == ServerLoginDialog::kSignOut) {
-    // Subsonic has no sessions to end: forgetting the token is signing out.
-    auth.server_url = navidrome_auth_.server_url;
-    auth.server_name = navidrome_auth_.server_name;
-    auth.user = navidrome_auth_.user;
-    TV_LOG_INFO(log::kPresenter, "Signed out of Navidrome");
-  } else {
-    return;
-  }
+void MainPresenter::apply_navidrome_auth(NavidromeAuth auth) {
   try {
     save_navidrome_auth(auth);
   } catch (const std::exception& exc) {
@@ -660,11 +672,8 @@ bool MainPresenter::ensure_signed_in(Provider kind) {
     return p && p->signed_in();
   };
   if (!signed_in()) {
-    if (kind == Provider::Navidrome) {
-      navidrome_server();
-    } else {
-      jellyfin_server();
-    }
+    open_connections(kind == Provider::Navidrome ? ConnectionsDialog::Tab::Navidrome
+                                                 : ConnectionsDialog::Tab::Jellyfin);
   }
   return signed_in();
 }
