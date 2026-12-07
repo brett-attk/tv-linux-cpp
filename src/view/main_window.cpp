@@ -7,7 +7,7 @@
 
 namespace tv {
 
-MainWindow::MainWindow() : Gtk::ApplicationWindow(), menu_bar_() {
+MainWindow::MainWindow(ConnectionHooks hooks) : Gtk::ApplicationWindow(), menu_bar_() {
   set_title(kAppDisplayName);
   set_default_size(1100, 650);
   set_border_width(0);
@@ -15,7 +15,7 @@ MainWindow::MainWindow() : Gtk::ApplicationWindow(), menu_bar_() {
     set_icon(icon);
   }
   build_ui();
-  presenter_ = std::make_unique<MainPresenter>(*this);
+  presenter_ = std::make_unique<MainPresenter>(*this, std::move(hooks));
 }
 
 MainWindow::~MainWindow() = default;

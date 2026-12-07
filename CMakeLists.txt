@@ -124,8 +124,9 @@ target_include_directories(tv_player PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 tv_cpp_warnings(tv_player)
 target_link_libraries(tv_player PUBLIC tv_async PkgConfig::MPV)
 
-add_executable(tv-cpp
-  src/main.cpp
+# Everything but main(): windows, views, the main presenter and app start-up.
+# A library, so the UI tests (tests/ui) drive the same code the app runs.
+add_library(tv_ui STATIC
   src/app.cpp
   src/presenter/main_presenter.cpp
   src/view/main_window.cpp
@@ -143,16 +144,18 @@ add_executable(tv-cpp
   src/infra/perf.cpp
   src/infra/glib_log_bridge.cpp
 )
-target_include_directories(tv-cpp PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-tv_cpp_warnings(tv-cpp)
-target_link_libraries(tv-cpp PRIVATE tv_core tv_async tv_player PkgConfig::GTKMM)
+target_include_directories(tv_ui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+tv_cpp_warnings(tv_ui)
 # X11 wid embedding
 find_package(X11 REQUIRED)
-target_link_libraries(tv-cpp PRIVATE X11::X11)
-target_compile_definitions(tv-cpp PRIVATE
-  TV_CPP_VERSION="${TV_CPP_VERSION_FULL}"
+target_link_libraries(tv_ui PUBLIC tv_core tv_async tv_player PkgConfig::GTKMM X11::X11)
+target_compile_definitions(tv_ui PUBLIC
   TV_CPP_ICON_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data/icons"
 )
+
+add_executable(tv-cpp src/main.cpp)
+tv_cpp_warnings(tv-cpp)
+target_link_libraries(tv-cpp PRIVATE tv_ui)
 install(TARGETS tv-cpp RUNTIME DESTINATION bin)
 
 # Icons + desktop entry for shippable installs

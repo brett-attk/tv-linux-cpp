@@ -35,6 +35,10 @@ class HdhrPanel : public ConnectionPanel {
     std::function<bool(const std::vector<HdhrChannel>& channels,
                        const std::optional<std::string>& device_base, bool share)>
         on_add;
+    /** Tuner discovery (worker thread); empty: search the LAN. */
+    std::function<std::vector<Server>()> discover;
+    /** Reads a tuner's lineup (worker thread; throws); empty: fetch_lineup(). */
+    std::function<std::vector<HdhrChannel>(const std::string& device_url)> fetch_lineup;
   };
 
   explicit HdhrPanel(Config config);

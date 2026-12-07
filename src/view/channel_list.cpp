@@ -416,11 +416,13 @@ void ChannelListPane::popup_channel_menu() {
   auto* row = list_box_.get_selected_row();
   bool favorite = false;
   bool virtual_channel = false;
+  bool music = false;
   if (row) {
     auto it = rows_.find(row);
     if (it != rows_.end()) {
       favorite = it->second.favorite;
       virtual_channel = it->second.virtual_channel;
+      music = it->second.music;
     }
   }
 
@@ -443,9 +445,9 @@ void ChannelListPane::popup_channel_menu() {
 
   if (virtual_channel && on_rebuild_) {
     auto* rebuild_item = Gtk::manage(new Gtk::MenuItem("Rebuild Schedule"));
-    rebuild_item->set_tooltip_text(
-        "Check Jellyfin for new or removed items and plan everything after the "
-        "current program again");
+    rebuild_item->set_tooltip_text(std::string("Check ") + (music ? "Navidrome" : "Jellyfin") +
+                                   " for new or removed items and plan everything after the "
+                                   "current program again");
     rebuild_item->signal_activate().connect([this] {
       if (on_rebuild_) {
         on_rebuild_();

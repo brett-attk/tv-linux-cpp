@@ -272,7 +272,7 @@ address's query values. Signing out deletes them.
 ```
 src/
   main.cpp              entry (logging setup + GDK_BACKEND)
-  app.*                 Gtk::Application
+  app.*                 Gtk::Application (quits cleanly on Ctrl-C / SIGTERM)
   presenter/            MainPresenter (MVP coordinator); guide, signal and
                         virtual-channel controllers; the break-card layout
   model/                channels, settings, HDHomeRun, Jellyfin and Navidrome
@@ -283,20 +283,28 @@ src/
   infra/                paths, logging, mpv player, theme, icons
 data/                   application icon and desktop entry
 tests/                  unit tests (no display required)
+tests/ui/               UI tests: the real windows on a virtual display (Xvfb)
+scripts/                check_all, sanitizers, coverage, perf and app smoke tests
 ```
 
-## Performance smoke test
+## Tests and checks
 
-Optional check for launch time, memory (RSS), and playback FPS under Xvfb
-(uses a local ffmpeg MPEG-TS test stream — no HDHomeRun needed):
+`ctest --test-dir build` runs the unit tests, and, when `xvfb` and `ffmpeg`
+are installed, the UI tests (the real windows on a virtual display) and an
+app smoke test (plays a local test stream, then quits cleanly). Without them
+those are skipped, not failed.
 
 ```bash
-sudo apt install ffmpeg xvfb
-./scripts/perf_smoke.sh
+sudo apt install ffmpeg xvfb clang   # once: UI tests, smoke tests, TSan
+./scripts/check_all.sh --quick       # warnings-as-errors build, all tests, perf
+./scripts/check_all.sh               # also sanitizers and coverage floors
 ```
 
-Or: `cmake --build build --target perf-smoke`. See [CONTRIBUTING.md](CONTRIBUTING.md)
-for thresholds and override env vars. This is **not** part of normal `ctest`.
+The performance smoke test (`./scripts/perf_smoke.sh`, or
+`cmake --build build --target perf-smoke`) checks launch time, memory (RSS),
+playback FPS and that the UI thread never stalls more than 50 ms while video
+plays. See [CONTRIBUTING.md](CONTRIBUTING.md) for thresholds and override env
+vars.
 
 ## Troubleshooting
 

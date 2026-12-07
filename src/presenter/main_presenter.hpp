@@ -2,6 +2,7 @@
 
 #include "infra/mpv_player.hpp"
 #include "infra/ordered_writer.hpp"
+#include "view/connection_hooks.hpp"
 #include "infra/ui_watchdog.hpp"
 #include "model/channel.hpp"
 #include "model/channel_store.hpp"
@@ -27,7 +28,8 @@ class GuideGridWindow;
 
 class MainPresenter {
  public:
-  explicit MainPresenter(MainWindow& window);
+  /** `hooks` replace Manage Connections' network access (tests); empty: the real one. */
+  explicit MainPresenter(MainWindow& window, ConnectionHooks hooks = {});
   ~MainPresenter();
 
   void play_requested(const std::string& channel_id);
@@ -93,6 +95,7 @@ class MainPresenter {
   // they stay on the UI thread because the first frame needs them.
   const std::chrono::steady_clock::time_point created_ = std::chrono::steady_clock::now();
   MainWindow& window_;
+  ConnectionHooks hooks_;
   AppSettings settings_;
   ChannelStore store_;
   MpvPlayer player_;

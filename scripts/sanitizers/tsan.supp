@@ -82,3 +82,13 @@ race:libvulkan
 race:libwayland-client
 race:libX11
 race:libxcb
+race:libzimg
+# GTK's own helpers, seen once the real windows run under TSan (UI tests, app
+# smoke): Pango's font-loading thread, glycin (image loading for the window
+# icon), GIO's D-Bus and file monitors, and GL dispatch.
+race:libgio-2.0
+race:libglycin
+race:libGLdispatch
+race:libpango-1.0
+race:libpangocairo-1.0
+race:libpangoft2-1.0

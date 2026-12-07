@@ -18,11 +18,12 @@
 
 namespace tv {
 
-MainPresenter::MainPresenter(MainWindow& window)
+MainPresenter::MainPresenter(MainWindow& window, ConnectionHooks hooks)
     // A finer heartbeat while measuring, so hitches of a few frames show.
     : watchdog_(std::chrono::milliseconds(750),
                 std::chrono::milliseconds(perf::enabled() ? 10 : 100)),
       window_(window),
+      hooks_(std::move(hooks)),
       settings_(AppSettings::load()),
       store_(),
       player_(settings_.osc_enabled) {
@@ -541,13 +542,15 @@ void MainPresenter::open_connections(ConnectionsDialog::Tab tab, Gtk::Window* pa
                        const std::optional<std::string>& device_base, bool share) {
     return add_hdhr_channels(selected, device_base, share);
   };
+  hdhr.discover = hooks_.discover_tuners;
+  hdhr.fetch_lineup = hooks_.fetch_lineup;
 
   ServerLoginPanel::Config jellyfin;
   jellyfin.service = "Jellyfin";
   jellyfin.placeholder = "http://192.168.1.40:8096";
   jellyfin.purpose = "Sign in to use your Jellyfin library for virtual channels.";
   jellyfin.state = jellyfin_state();
-  jellyfin.discover = [] {
+  jellyfin.discover = hooks_.discover_jellyfin ? hooks_.discover_jellyfin : [] {
     std::vector<ConnectionPanel::Server> out;
     for (const auto& server : discover_jellyfin_servers()) {
       out.push_back({server.label(), server.address, ""});
@@ -585,7 +588,7 @@ void MainPresenter::open_connections(ConnectionsDialog::Tab tab, Gtk::Window* pa
   navidrome.placeholder = "http://192.168.1.40:4533";
   navidrome.purpose = "Sign in to use your Navidrome library for music channels.";
   navidrome.state = navidrome_state();
-  navidrome.discover = [] {
+  navidrome.discover = hooks_.discover_navidrome ? hooks_.discover_navidrome : [] {
     std::vector<ConnectionPanel::Server> out;
     for (const auto& server : discover_navidrome_servers()) {
       out.push_back({server.label(), server.address, ""});

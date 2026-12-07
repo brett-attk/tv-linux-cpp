@@ -584,12 +584,20 @@ bool GuideGridWindow::on_key(GdkEventKey* event) {
   int program = -1;
   const auto& next = rows_[static_cast<size_t>(r)].programs;
   std::int64_t t = now_seconds();
+  std::int64_t until = t + 1;  // the stretch the selection covers on screen
   if (sel_row_ >= 0 && sel_program_ >= 0) {
     const auto& cur = rows_[static_cast<size_t>(sel_row_)].programs[static_cast<size_t>(sel_program_)];
     t = std::max(cur.start, start_);
+    until = std::max(cur.end, t + 1);
   }
+  // The show on at that time; else the first one that overlaps the selection.
   for (size_t i = 0; i < next.size(); ++i) {
     if (next[i].start <= t && t < next[i].end) {
+      program = static_cast<int>(i);
+    }
+  }
+  for (size_t i = 0; program < 0 && i < next.size(); ++i) {
+    if (next[i].start < until && next[i].end > t) {
       program = static_cast<int>(i);
     }
   }

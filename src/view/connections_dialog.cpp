@@ -25,19 +25,20 @@ ConnectionsDialog::ConnectionsDialog(Gtk::Window& parent, HdhrPanel::Config hdhr
   notebook_.append_page(navidrome_, "Navidrome");
   get_content_area()->pack_start(notebook_, Gtk::PACK_EXPAND_WIDGET);
 
-  // Scan only the tabs that are looked at (Navidrome's scan probes the subnet).
-  notebook_.signal_switch_page().connect([this](Gtk::Widget* child, guint page) {
-    TV_LOG_DEBUG(log::kUi, "Manage Connections: {} tab", notebook_.get_tab_label_text(*child).raw());
-    if (auto* panel = panel_at(static_cast<int>(page))) {
-      panel->activate();
-    }
-  });
-
+  // Open on the requested tab before listening for switches: showing the
+  // window switches to a page, and that must not scan a tab nobody looked at
+  // (Navidrome's scan probes the subnet).
   show_all();
   const int page = static_cast<int>(open_on);
   notebook_.set_current_page(page);
+  notebook_.signal_switch_page().connect([this](Gtk::Widget* child, guint switched) {
+    TV_LOG_DEBUG(log::kUi, "Manage Connections: {} tab", notebook_.get_tab_label_text(*child).raw());
+    if (auto* panel = panel_at(static_cast<int>(switched))) {
+      panel->activate();
+    }
+  });
   if (auto* panel = panel_at(page)) {
-    panel->activate();  // no switch signal when the page was already current
+    panel->activate();
   }
 }
 

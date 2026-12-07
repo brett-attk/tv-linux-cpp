@@ -24,6 +24,9 @@ class TvApplication : public Gtk::Application {
   void on_activate() override;
 
  private:
+  /** SIGINT/SIGTERM/SIGHUP: close the window and quit normally, so saves finish. */
+  void quit_on_signal(const char* name);
+
   std::unique_ptr<MainWindow> window_;
 };
 

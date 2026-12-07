@@ -28,7 +28,8 @@ std::string host_of(const std::string& base_url) {
 }  // namespace
 
 HdhrPanel::HdhrPanel(Config config)
-    : ConnectionPanel("HDHomeRun", "http://192.168.1.27 or hdhomerun.local", discover_tuners),
+    : ConnectionPanel("HDHomeRun", "http://192.168.1.27 or hdhomerun.local",
+                      config.discover ? config.discover : discover_tuners),
       config_(std::move(config)) {
   for (const auto& url : config_.existing_urls) {
     if (!url.empty()) {
@@ -149,9 +150,11 @@ void HdhrPanel::on_fetch_clicked() {
   device_base_.reset();
   update_add_button();
 
-  bg::run("hdhr-fetch", [life = life_, url, this] {
+  auto fetch = config_.fetch_lineup ? config_.fetch_lineup
+                                    : [](const std::string& u) { return fetch_lineup(u); };
+  bg::run("hdhr-fetch", [life = life_, url, fetch, this] {
     try {
-      auto channels = fetch_lineup(url);
+      auto channels = fetch(url);
       bg::post(life, [this, channels = std::move(channels)]() mutable {
         on_fetch_ok(std::move(channels));
       });

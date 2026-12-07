@@ -22,18 +22,32 @@ ctest --test-dir build --output-on-failure
   channels); no widgets, testable with fakes through their `Deps` struct
 - **View** (`src/view/`): gtkmm widgets; emit callbacks only
 - **Presenter** (`src/presenter/main_presenter.*`): wires store, UI, controllers and player
+- Views, presenter and app start-up form the library `tv_ui`; `tv-cpp` is
+  just `main.cpp` on top of it, so the UI tests drive the same code
 - **Infra** (`src/infra/`): paths, logging (`log.hpp`), libmpv wrapper (`tv_player`),
   background work (`background.hpp`), icons, theme
 
 ### The UI thread
 
-Never block the GTK main loop: network requests, file reads/writes of any
-size and other slow work go through `bg::run()`, with the result handed back
-by `bg::post(life, ...)` (it is dropped if the owner is gone). The UI
-watchdog logs `UI thread unresponsive for N ms` when this is broken.
-Examples: virtual channel files load and save in the background, and a
-schedule is saved only when it is extended (about daily), not on every
-change.
+The GTK main loop only runs the UI and tells the player what to do; video
+and audio play on mpv's own threads. Never block it:
+
+- Network requests, file reads and other slow work go through `bg::run()`,
+  with the result handed back by `bg::post(life, ...)` (dropped if the owner
+  is gone).
+- Every file save goes through an `OrderedWriter` (`infra/ordered_writer.hpp`):
+  saves run on workers, one at a time, and the newest queued save of a file
+  wins, so an older save never overwrites a newer one or undoes a delete. The
+  channel list, settings, sign-ins, virtual channels and the guide cache all
+  save this way; failures come back to the UI thread.
+- Virtual schedules are planned on workers from a snapshot
+  (`plan_snapshot` / `apply_plan`); a plan overtaken by a newer one is dropped.
+- Delayed UI callbacks use `bg::after(life, delay, fn)`, never a bare
+  `Glib::signal_timeout()` capturing `this`.
+- mpv calls (including position queries) go through `MpvPlayer`'s worker.
+
+The UI watchdog logs `UI thread unresponsive for N ms`; `perf_smoke.sh` and
+`app_smoke.sh` fail when the worst hitch during playback exceeds 50 ms.
 
 ### Media providers
 
@@ -87,11 +101,33 @@ promoting lines to `info`.
 
 ## Tests
 
-Add or extend headless tests under `tests/` for model/infra behavior
-(URL normalization, channel store, settings, schedules) and for controllers
-(with a fake clock and fake player through `Deps`). UI and mpv do not need
-unit tests for routine changes; `test_player.cpp` covers mpv against a hidden
-X11 window when a display is available.
+```bash
+scripts/check_all.sh --quick   # build (warnings are errors), every test, perf
+scripts/check_all.sh           # also sanitizers and coverage floors
+```
+
+- **Unit tests** (`tests/*.cpp`, `tv_core_tests`): model and infra behaviour,
+  and controllers with a fake clock and player through their `Deps`.
+- **UI tests** (`tests/ui/`, `tv_ui_tests`): the real gtkmm windows on a
+  virtual X display (`xvfb-run`; skipped without it). They find widgets by
+  what a person sees (button text, field labels) through `ui_support.hpp`, and
+  cover Manage Connections, the Add Virtual Channel wizard, the channel list,
+  playback bar and TV guide, plus whole-app journeys through `MainWindow` on a
+  temporary profile. Network access is replaced through `ConnectionHooks`.
+  Add one for any new window, dialog or flow.
+- **App smoke** (`scripts/app_smoke.sh`, ctest `app_smoke`): the real binary
+  plays a synthetic stream, quits on SIGTERM with status 0 and logs no errors.
+- **Logging guard** (ctest `logging_guard`): no `std::cout` / `printf`.
+
+Gates:
+
+- Warnings: `-DTV_CPP_WERROR=ON` turns the project's warnings
+  (`-Wall -Wextra -Wpedantic -Wshadow` and more) into errors.
+- Sanitizers: `scripts/sanitize.sh [asan|tsan|all]` builds `build-asan/` and
+  `build-tsan/` (TSan with clang) and fails on any report. Suppressions in
+  `scripts/sanitizers/` cover system and media libraries only.
+- Coverage: `scripts/coverage.sh --min 80 --min-core 85 --min-ui 75`.
+- Test waits stretch with `TV_CPP_TEST_TIME_SCALE` (the sanitizer runs set it).
 
 ## Static analysis
 
@@ -108,8 +144,9 @@ run-clang-tidy -p build 'src/.*\.cpp'
 
 ## Performance smoke
 
-Measures cold launch time, RSS (idle + playback), and mean mpv FPS under Xvfb
-with a synthetic local MPEG-TS stream (ffmpeg). Not part of default `ctest`.
+Measures cold launch time, RSS (idle + playback), mean mpv FPS and the UI
+thread's worst hitch under Xvfb with a synthetic local MPEG-TS stream
+(ffmpeg). Not part of default `ctest` (`check_all.sh` runs it).
 
 Dependencies: `ffmpeg`, `xvfb` (plus a Release/Debug build of `tv-cpp`).
 
@@ -123,10 +160,12 @@ cmake --build build --target perf-smoke
 
 Override thresholds with env vars if needed: `PERF_MAX_LAUNCH_MS`,
 `PERF_MAX_IDLE_RSS_KB`, `PERF_MAX_PLAY_RSS_KB`, `PERF_MIN_MEAN_FPS`,
-`PERF_MAX_DROP_DELTA`, `PERF_SAMPLE_SECS`.
+`PERF_MAX_DROP_DELTA`, `PERF_MAX_STALL_MS`, `PERF_MAX_LATE_BEATS`,
+`PERF_SAMPLE_SECS`.
 
 ## Pull requests
 
 1. Keep commits focused and messages imperative (“Add…”, “Fix…”)
-2. Ensure `cmake --build build` and `ctest --test-dir build` pass
+2. Ensure `scripts/check_all.sh --quick` passes (the full run for changes
+   to threading, saving or start-up)
 3. Do not commit `build/`, IDE files, or local config under `~/.config/tv-cpp/`

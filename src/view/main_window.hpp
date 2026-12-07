@@ -1,6 +1,7 @@
 #pragma once
 
 #include "view/channel_list.hpp"
+#include "view/connection_hooks.hpp"
 #include "view/playback_bar.hpp"
 
 #include <memory>
@@ -13,7 +14,8 @@ class MainPresenter;
 
 class MainWindow : public Gtk::ApplicationWindow {
  public:
-  MainWindow();
+  /** `hooks` replace Manage Connections' network access (tests); empty: the real one. */
+  explicit MainWindow(ConnectionHooks hooks = {});
   ~MainWindow() override;
 
   ChannelListPane& channels() { return *channels_; }
