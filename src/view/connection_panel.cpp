@@ -2,6 +2,7 @@
 
 #include "infra/log.hpp"
 
+#include <chrono>
 #include <set>
 
 namespace tv {
@@ -123,11 +124,17 @@ void ConnectionPanel::start_discovery() {
   discovering_ = true;
   scan_btn_.set_sensitive(false);
   refresh_servers();
+  TV_LOG_DEBUG(log::kUi, "Scanning the network for {} servers", service_);
   bg::run("connection-scan", [life = life_, discover = discover_, service = service_, this] {
     std::vector<Server> found;
     std::string error;
+    const auto started = std::chrono::steady_clock::now();
     try {
       found = discover();
+      TV_LOG_DEBUG(log::kUi, "{} scan found {} server(s) in {} ms", service, found.size(),
+                   static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                              std::chrono::steady_clock::now() - started)
+                                              .count()));
     } catch (const std::exception& exc) {
       TV_LOG_WARN(log::kUi, "{} discovery failed: {}", service, log::describe(exc));
       error = exc.what();

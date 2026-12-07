@@ -149,7 +149,6 @@ void HdhrPanel::on_fetch_clicked() {
   device_base_.reset();
   update_add_button();
 
-  TV_LOG_DEBUG(log::kHdhr, "Fetching lineup from '{}'", url);
   bg::run("hdhr-fetch", [life = life_, url, this] {
     try {
       auto channels = fetch_lineup(url);
@@ -199,6 +198,8 @@ void HdhrPanel::on_fetch_ok(std::vector<HdhrChannel> channels) {
   const int already = static_cast<int>(std::count_if(
       channels_.begin(), channels_.end(),
       [this](const HdhrChannel& c) { return existing_urls_.count(c.url) > 0; }));
+  TV_LOG_DEBUG(log::kUi, "HDHomeRun tab: {} channel(s) from {}, {} already in the list",
+               channels_.size(), device_base_ ? *device_base_ : std::string("?"), already);
   std::string status = "Found " + std::to_string(channels_.size()) + " channel(s)";
   status += already ? " (" + std::to_string(already) + " already in your list)." : ".";
   set_status(status);
@@ -316,6 +317,7 @@ void HdhrPanel::on_add_clicked() {
 }
 
 void HdhrPanel::show_share_info() {
+  TV_LOG_DEBUG(log::kUi, "HDHomeRun tab: showing why the device ID is shared");
   auto* window = dynamic_cast<Gtk::Window*>(get_toplevel());
   Gtk::MessageDialog info("Why share the device ID?", false, Gtk::MESSAGE_INFO,
                           Gtk::BUTTONS_CLOSE, true);

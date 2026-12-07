@@ -326,7 +326,7 @@ std::string redact_bare_queries(std::string_view text) {
   return out;
 }
 
-/** "user:pass@host" without a scheme (e.g. typed into the import dialog). */
+/** "user:pass@host" without a scheme (e.g. typed into the HDHomeRun tab of Manage Connections). */
 std::string redact_bare_userinfo(std::string_view text) {
   std::string out;
   std::size_t pos = 0;

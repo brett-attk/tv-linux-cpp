@@ -255,6 +255,8 @@ Gtk::Widget* VirtualWizard::build_type_page() {
     setup->set_tooltip_text(std::string("Sign in to your ") + text.service + " server");
     const Provider type = option.provider;
     setup->signal_clicked().connect([this, type] {
+      TV_LOG_DEBUG(log::kUi, "Add Virtual Channel: opening Manage Connections to set up {}",
+                   type == Provider::Navidrome ? "Navidrome" : "Jellyfin");
       if (open_connections_) {
         open_connections_(type, *this);
       }
@@ -467,6 +469,12 @@ void VirtualWizard::refresh_types() {
   for (int i = 0; i < 2; ++i) {
     auto& option = types_[i];
     const bool ok = type_available(option.provider);
+    if (option.radio.get_sensitive() != ok || !types_checked_) {
+      TV_LOG_DEBUG(log::kUi, "Add Virtual Channel: {} channels {}",
+                   option.provider == Provider::Navidrome ? "music (Navidrome)"
+                                                          : "video (Jellyfin)",
+                   ok ? "available" : "unavailable: no connection set up");
+    }
     option.radio.set_sensitive(ok);
     option.setup_row->set_visible(!ok);
     if (ok && first_ok < 0) {
@@ -479,6 +487,7 @@ void VirtualWizard::refresh_types() {
   if (!chosen_ok && first_ok >= 0) {
     types_[first_ok].radio.set_active(true);
   }
+  types_checked_ = true;
 }
 
 void VirtualWizard::apply_source(ProviderPtr source) {
@@ -591,6 +600,8 @@ void VirtualWizard::on_response_early(int response) {
       update_buttons();
       return;
     }
+    TV_LOG_DEBUG(log::kUi, "Add Virtual Channel: chose a {} channel",
+                 type == Provider::Navidrome ? "music (Navidrome)" : "video (Jellyfin)");
     apply_source(provider_for_(type));
     go(kKind);
     return;

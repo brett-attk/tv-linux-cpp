@@ -119,6 +119,7 @@ class VirtualWizard : public Gtk::Dialog {
   bool music_ = false;
   int first_step_ = kType;
   int source_generation_ = 0;  // bumped when the provider changes
+  bool types_checked_ = false;  // refresh_types() has logged each type once
   std::vector<SourceKind> kinds_;  // one per kind radio
   bool editing_ = false;
   VirtualChannelDef base_;  // vid, seed, created

@@ -279,7 +279,7 @@ src/
                         clients, media providers, virtual-channel schedules
                         (no GTK)
   view/                 gtkmm widgets and dialogs (channel list, TV guide,
-                        server sign-in, virtual/music channel wizard)
+                        Manage Connections, Add Virtual Channel wizard)
   infra/                paths, logging, mpv player, theme, icons
 data/                   application icon and desktop entry
 tests/                  unit tests (no display required)
@@ -305,11 +305,12 @@ for thresholds and override env vars. This is **not** part of normal `ctest`.
 | `cmake` or package not found | Re-run step 2 (install system packages) |
 | Build errors about gtkmm / mpv / curl / json | Same — install the packages in step 2, then rebuild (step 3) |
 | Black video / no picture | Launch with `./run.sh` (forces X11). Plain Wayland without X11 embedding will not work |
-| Import / network errors | Details are written to `~/.local/state/tv-cpp/tv-cpp.log`; rerun with `TV_CPP_LOG=debug,net=trace` for request-level detail |
+| Connection / network errors | Details are written to `~/.local/state/tv-cpp/tv-cpp.log`; rerun with `TV_CPP_LOG=debug,net=trace` for request-level detail |
 | Playback problems | Rerun with `TV_CPP_LOG=debug,libmpv=debug` to capture mpv's own output |
 | Virtual channel shows "Sign in to Jellyfin" | **Settings → Manage Connections…** (Jellyfin tab); the saved sign-in was rejected or removed |
 | Virtual channel shows "Off the air" or the wrong program | Rerun with `TV_CPP_LOG=info,virtual=debug,jellyfin=debug`; the log shows what was scheduled, when it was tuned and any drift corrections |
 | Wizard lists are empty or wrong | Same log settings plus `ui=debug`; each library listing is logged with its size and time |
+| A type is greyed out in Add Virtual Channel, or Scan finds nothing | Rerun with `TV_CPP_LOG=info,ui=debug`; the log shows which types have a connection, each Manage Connections tab opened, and what every scan found |
 | Navidrome server not found by Scan | It must listen on port 4533 on your local subnet; otherwise type its address. `TV_CPP_LOG=info,navidrome=debug` logs what the scan found |
 | Music channel shows "Sign in to Navidrome" | **Settings → Manage Connections…** (Navidrome tab); the saved sign-in was rejected or removed. Accounts that sign in through LDAP can't use the token method |
 | Music plays but no cover shows | Rerun with `TV_CPP_LOG=info,virtual=debug,navidrome=debug,libmpv=debug`; the album may have no cover art in Navidrome |

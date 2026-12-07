@@ -1,5 +1,7 @@
 #include "view/connections_dialog.hpp"
 
+#include "infra/log.hpp"
+
 namespace tv {
 
 ConnectionsDialog::ConnectionsDialog(Gtk::Window& parent, HdhrPanel::Config hdhr,
@@ -24,7 +26,8 @@ ConnectionsDialog::ConnectionsDialog(Gtk::Window& parent, HdhrPanel::Config hdhr
   get_content_area()->pack_start(notebook_, Gtk::PACK_EXPAND_WIDGET);
 
   // Scan only the tabs that are looked at (Navidrome's scan probes the subnet).
-  notebook_.signal_switch_page().connect([this](Gtk::Widget*, guint page) {
+  notebook_.signal_switch_page().connect([this](Gtk::Widget* child, guint page) {
+    TV_LOG_DEBUG(log::kUi, "Manage Connections: {} tab", notebook_.get_tab_label_text(*child).raw());
     if (auto* panel = panel_at(static_cast<int>(page))) {
       panel->activate();
     }

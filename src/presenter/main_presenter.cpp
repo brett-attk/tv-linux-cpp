@@ -603,10 +603,14 @@ void MainPresenter::open_connections(ConnectionsDialog::Tab tab, Gtk::Window* pa
     return navidrome_state();
   };
 
+  static constexpr const char* kTabNames[] = {"HDHomeRun", "Jellyfin", "Navidrome"};
+  TV_LOG_INFO(log::kPresenter, "Opened Manage Connections on the {} tab{}",
+              kTabNames[static_cast<int>(tab)], parent ? " (from Add Virtual Channel)" : "");
   ConnectionsDialog dialog(parent ? *parent : static_cast<Gtk::Window&>(window_), std::move(hdhr),
                            std::move(jellyfin), std::move(navidrome), tab);
   dialog.run();
   dialog.hide();
+  TV_LOG_DEBUG(log::kPresenter, "Closed Manage Connections");
 }
 
 void MainPresenter::apply_jellyfin_auth(JellyfinAuth auth) {
@@ -655,9 +659,11 @@ void MainPresenter::add_virtual_channel() {
                                                      : ConnectionsDialog::Tab::Jellyfin,
                          &parent);
       });
+  TV_LOG_INFO(log::kPresenter, "Opened Add Virtual Channel");
   const int response = wizard.run();
   wizard.hide();
   if (response != Gtk::RESPONSE_OK) {
+    TV_LOG_DEBUG(log::kPresenter, "Add Virtual Channel closed without creating a channel");
     return;
   }
   const auto def = wizard.definition();
