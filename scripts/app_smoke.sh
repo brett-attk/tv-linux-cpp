@@ -20,13 +20,31 @@ have() { command -v "$1" >/dev/null 2>&1; }
 
 have ffmpeg || { say "ffmpeg not installed; skipping"; exit 77; }
 have xvfb-run || { say "xvfb-run not installed; skipping"; exit 77; }
+have dbus-run-session || { say "dbus-run-session not installed; skipping"; exit 77; }
 [[ -x "$BIN" ]] || die "binary not found: $BIN"
 
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/tv-cpp-smoke.XXXXXX")"
+# Every process this script signals is one it started: the app is looked up
+# only among the launcher's descendants, never system-wide, so a tv-cpp the
+# user is running (installed or from another build) is never touched.
+descendants() {  # descendants <pid>: all PIDs below it, depth first
+  local child
+  for child in $(pgrep -P "$1" 2>/dev/null); do
+    echo "$child"
+    descendants "$child"
+  done
+}
+app_pid() {  # the app's PID under the launcher, if it is running yet
+  local pid
+  for pid in $(descendants "$XVFB_PID"); do
+    [[ "$(cat "/proc/${pid}/comm" 2>/dev/null)" == "$(basename "$BIN" | cut -c1-15)" ]] && { echo "$pid"; return; }
+  done
+}
 cleanup() {
   [[ -n "${APP_PID:-}" ]] && kill -KILL "$APP_PID" 2>/dev/null
   if [[ -n "${XVFB_PID:-}" ]] && kill -0 "$XVFB_PID" 2>/dev/null; then
-    pkill -TERM -P "$XVFB_PID" 2>/dev/null
+    # The launcher does not stop its Xvfb or bus when killed itself.
+    for pid in $(descendants "$XVFB_PID"); do kill -TERM "$pid" 2>/dev/null; done
     kill "$XVFB_PID" 2>/dev/null
   fi
   [[ -n "${FFMPEG_PID:-}" ]] && kill "$FFMPEG_PID" 2>/dev/null
@@ -59,16 +77,18 @@ printf '%s\n' '{ "osc_enabled": false }' >"${XDG_CONFIG_HOME}/tv-cpp/settings.js
 LOG="${TMP}/app.log"
 say "starting $(basename "$BIN") on a virtual display"
 # PERF mode tunes the channel, reports frames and the UI thread's worst hitch.
+# Its own session bus: on the user's bus GTK would find a running tv-cpp
+# (same application ID), hand it the launch and exit, so the test would never
+# run its own instance.
 TV_CPP_PERF=1 TV_CPP_PERF_CHANNEL_URL="$STREAM" TV_CPP_LOG="info" GDK_BACKEND=x11 \
-  xvfb-run -a -s "-screen 0 1280x720x24 -nolisten tcp" "$BIN" >"$LOG" 2>&1 &
+  dbus-run-session -- xvfb-run -a -s "-screen 0 1280x720x24 -nolisten tcp" "$BIN" >"$LOG" 2>&1 &
 XVFB_PID=$!
 
 APP_PID=""
 # Start-up allowance: 15 s, stretched in sanitizer runs.
 for _ in $(seq 1 $((150 * ${TV_CPP_TEST_TIME_SCALE:-1}))); do
   kill -0 "$XVFB_PID" 2>/dev/null || { tail -40 "$LOG" >&2; die "the app exited during start-up"; }
-  [[ -z "$APP_PID" ]] && APP_PID="$(pgrep -n -P "$XVFB_PID" -x "$(basename "$BIN")" 2>/dev/null ||
-                                    pgrep -n -x "$(basename "$BIN")" 2>/dev/null)"
+  [[ -z "$APP_PID" ]] && APP_PID="$(app_pid)"
   grep -q '^PERF_READY ' "$LOG" && break
   sleep 0.1
 done

@@ -23,18 +23,32 @@ have() { command -v "$1" >/dev/null 2>&1; }
 
 have ffmpeg || die "ffmpeg is required (sudo apt install ffmpeg)"
 have xvfb-run || die "xvfb-run is required (sudo apt install xvfb)"
+have dbus-run-session || die "dbus-run-session is required (sudo apt install dbus-bin)"
 [[ -x "$BIN" ]] || die "binary not found: $BIN (build with: cmake -B build && cmake --build build)"
 
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/tv-cpp-perf.XXXXXX")"
+# Every process this script signals is one it started: the app is looked up
+# only among the launcher's descendants, never system-wide, so a tv-cpp the
+# user is running (installed or from another build) is never touched.
+descendants() {  # descendants <pid>: all PIDs below it, depth first
+  local child
+  for child in $(pgrep -P "$1" 2>/dev/null); do
+    echo "$child"
+    descendants "$child"
+  done
+}
+stop_launcher() {  # the launcher does not stop its Xvfb or bus when killed itself
+  local pid
+  for pid in $(descendants "$XVFB_PID"); do kill -TERM "$pid" 2>/dev/null || true; done
+  kill "$XVFB_PID" 2>/dev/null || true
+  wait "$XVFB_PID" 2>/dev/null || true
+}
 cleanup() {
   if [[ -n "${TV_PID:-}" ]] && kill -0 "$TV_PID" 2>/dev/null; then
     kill "$TV_PID" 2>/dev/null || true
   fi
   if [[ -n "${XVFB_PID:-}" ]] && kill -0 "$XVFB_PID" 2>/dev/null; then
-    # xvfb-run does not stop its Xvfb when killed itself: stop its children too.
-    pkill -TERM -P "$XVFB_PID" 2>/dev/null || true
-    kill "$XVFB_PID" 2>/dev/null || true
-    wait "$XVFB_PID" 2>/dev/null || true
+    stop_launcher
   fi
   if [[ -n "${FFMPEG_PID:-}" ]] && kill -0 "$FFMPEG_PID" 2>/dev/null; then
     kill "$FFMPEG_PID" 2>/dev/null || true
@@ -70,6 +84,7 @@ kill -0 "$FFMPEG_PID" 2>/dev/null || die "ffmpeg exited early; see ${TMP}/ffmpeg
 
 export XDG_CONFIG_HOME="${TMP}/config"
 export XDG_STATE_HOME="${TMP}/state"
+export XDG_CACHE_HOME="${TMP}/cache"
 mkdir -p "${XDG_CONFIG_HOME}/tv-cpp" "${XDG_STATE_HOME}/tv-cpp"
 cat >"${XDG_CONFIG_HOME}/tv-cpp/channels.json" <<EOF
 {
@@ -86,19 +101,26 @@ EOF
 printf '%s\n' '{ "osc_enabled": false }' >"${XDG_CONFIG_HOME}/tv-cpp/settings.json"
 
 APP_LOG="${TMP}/app.log"
+# Its own session bus: on the user's bus GTK would find a running tv-cpp
+# (same application ID), hand it the launch and exit.
 echo "perf_smoke: launching tv-cpp under Xvfb"
 set +e
 TV_CPP_PERF=1 TV_CPP_LOG="${TV_CPP_LOG:-info}" \
 TV_CPP_PERF_CHANNEL_URL="${STREAM_URL}" \
 GDK_BACKEND=x11 \
-xvfb-run -a -s "-screen 0 1280x720x24" \
+dbus-run-session -- xvfb-run -a -s "-screen 0 1280x720x24" \
   "$BIN" >"${APP_LOG}" 2>&1 &
 XVFB_PID=$!
 set -e
 
-find_tv_pid() {
-  # Prefer the real binary PID (not the xvfb-run wrapper).
-  pgrep -n -f "^${BIN}$" 2>/dev/null || pgrep -n -f "${BIN}" 2>/dev/null || true
+find_tv_pid() {  # the app's PID under the launcher, if it is running yet
+  local pid
+  for pid in $(descendants "$XVFB_PID"); do
+    if [[ "$(cat "/proc/${pid}/comm" 2>/dev/null)" == "$(basename "$BIN" | cut -c1-15)" ]]; then
+      echo "$pid"
+      return
+    fi
+  done
 }
 
 # Wait for PERF_READY (launch complete / mpv attached).
@@ -223,9 +245,7 @@ if [[ -n "${TV_PID:-}" ]] && kill -0 "$TV_PID" 2>/dev/null; then
   TV_PID=""
 fi
 if [[ -n "${XVFB_PID:-}" ]] && kill -0 "$XVFB_PID" 2>/dev/null; then
-  pkill -TERM -P "$XVFB_PID" 2>/dev/null || true  # its Xvfb (see cleanup)
-  kill "$XVFB_PID" 2>/dev/null || true
-  wait "$XVFB_PID" 2>/dev/null || true
+  stop_launcher
   XVFB_PID=""
 fi
 
