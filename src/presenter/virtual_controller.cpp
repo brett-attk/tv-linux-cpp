@@ -208,9 +208,7 @@ void VirtualController::forget(const std::string& vid) {
   if (!loaded_) {
     forgotten_.insert(vid);
   }
-  if (!deps_.dir.empty()) {
-    remove_virtual_channel(vid, deps_.dir);
-  }
+  remove_file(vid);
   TV_LOG_INFO(log::kVirtual, "Removed virtual channel {}", vid);
 }
 
@@ -354,7 +352,16 @@ void VirtualController::save(const std::string& vid) {
   }
   // The copy (a few ms for a year of entries) is the only UI-thread cost;
   // saves happen about once a day per channel (see update_schedule).
-  bg::run("virtual-save", [dir = deps_.dir, snapshot = it->second] {
+  std::uint64_t ticket = 0;
+  {
+    const std::lock_guard lock(disk_->mutex);
+    ticket = disk_->newest[vid] = ++disk_->next;
+  }
+  bg::run("virtual-save", [disk = disk_, ticket, dir = deps_.dir, snapshot = it->second] {
+    const std::lock_guard lock(disk->mutex);
+    if (disk->newest[snapshot.def.vid] != ticket) {
+      return;  // superseded by a newer save or a delete
+    }
     try {
       const auto started = std::chrono::steady_clock::now();
       save_virtual_channel(snapshot, dir);
@@ -366,6 +373,23 @@ void VirtualController::save(const std::string& vid) {
     } catch (const std::exception& exc) {
       TV_LOG_ERROR(log::kVirtual, "Could not save virtual channel '{}': {}", snapshot.def.name,
                    log::describe(exc));
+    }
+  });
+}
+
+void VirtualController::remove_file(const std::string& vid) {
+  if (deps_.dir.empty()) {
+    return;
+  }
+  std::uint64_t ticket = 0;
+  {
+    const std::lock_guard lock(disk_->mutex);
+    ticket = disk_->newest[vid] = ++disk_->next;
+  }
+  bg::run("virtual-delete", [disk = disk_, ticket, vid, dir = deps_.dir] {
+    const std::lock_guard lock(disk->mutex);
+    if (disk->newest[vid] == ticket) {
+      remove_virtual_channel(vid, dir);
     }
   });
 }

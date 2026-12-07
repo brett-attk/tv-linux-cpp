@@ -11,6 +11,8 @@
 #include <filesystem>
 #include <functional>
 #include <map>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <string>
@@ -130,6 +132,7 @@ class VirtualController {
   void on_pool(const std::string& vid, std::optional<std::vector<PoolItem>> pool,
                bool unauthorized);
   void save(const std::string& vid);
+  void remove_file(const std::string& vid);
   void apply();
 
   void play_now();
@@ -170,6 +173,19 @@ class VirtualController {
   std::string card_detail_;
   bool countdown_ = false;
   bool track_card_ = false;  // a music item is on with its track card
+
+  /**
+   * Orders channel file writes and deletes, which run on detached worker
+   * threads: each request takes a ticket, and a worker acts only if its
+   * ticket is still the newest for that channel, so a slow older save can
+   * never undo a newer save or a delete.
+   */
+  struct DiskLog {
+    std::mutex mutex;  // held while touching the files
+    std::uint64_t next = 0;
+    std::map<std::string, std::uint64_t> newest;  // vid -> ticket
+  };
+  std::shared_ptr<DiskLog> disk_ = std::make_shared<DiskLog>();
 
   bg::LifetimePtr life_ = bg::Lifetime::create();
   sigc::connection tick_;
