@@ -166,7 +166,7 @@ before launching.
 | Action | UI | Keys |
 |--------|----|------|
 | Play / Stop | Play icon on selected row | — |
-| About | Settings → About | — |
+| About | Help → About… | — |
 | Favorite / Edit / Remove | Right-click channel | — |
 | Set up HDHomeRun, Jellyfin, Navidrome | Settings → Manage Connections… | — |
 | Refresh TV guide and signal levels | Settings → Refresh Guide and Signal Data | — |
