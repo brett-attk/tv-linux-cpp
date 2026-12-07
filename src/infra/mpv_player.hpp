@@ -72,10 +72,17 @@ class MpvPlayer {
   bool toggle_fullscreen();
   void set_fullscreen_handler(FullscreenHandler handler);
 
-  /** Best-effort sync read of mpv estimated-vf-fps (0 if unavailable). */
-  double estimated_fps();
-  /** Best-effort sync read of mpv frame-drop-count (0 if unavailable). */
-  int64_t frame_drop_count();
+  /** Frame rate and dropped frames, as mpv reports them (0 when unknown). */
+  struct Metrics {
+    double fps = 0.0;
+    int64_t drops = 0;
+  };
+  using MetricsHandler = std::function<void(Metrics)>;
+  /**
+   * Reads mpv's estimated-vf-fps and frame-drop-count on the player worker
+   * and calls `done` there (never on the UI thread, which never waits for it).
+   */
+  void query_metrics(MetricsHandler done);
 
   void shutdown();
 

@@ -309,7 +309,9 @@ TEST_CASE("settings first start and roundtrip", "[settings]") {
   REQUIRE(fs::exists(path));
   REQUIRE(settings.osc_enabled);
 
-  tv::AppSettings{false}.save(path);
+  tv::AppSettings no_osc;
+  no_osc.osc_enabled = false;
+  no_osc.save(path);
   REQUIRE_FALSE(tv::AppSettings::load(path).osc_enabled);
   fs::remove_all(tmp);
 }

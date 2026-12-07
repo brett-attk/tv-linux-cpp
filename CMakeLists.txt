@@ -17,6 +17,29 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
+# Warnings for this project's own code (not fetched dependencies). Release
+# checks build with TV_CPP_WERROR=ON (scripts/check_all.sh): zero warnings.
+option(TV_CPP_WERROR "Treat compiler warnings as errors" OFF)
+set(TV_CPP_WARNINGS
+  -Wall -Wextra -Wpedantic -Wshadow -Wnon-virtual-dtor -Wold-style-cast -Wcast-align
+  -Wunused -Woverloaded-virtual -Wnull-dereference -Wformat=2 -Wimplicit-fallthrough)
+if(TV_CPP_WERROR)
+  list(APPEND TV_CPP_WARNINGS -Werror)
+endif()
+function(tv_cpp_warnings target)
+  target_compile_options(${target} PRIVATE ${TV_CPP_WARNINGS})
+endfunction()
+
+# Sanitizer builds (scripts/sanitize.sh): "address,undefined" or "thread".
+set(TV_CPP_SANITIZE "" CACHE STRING "Sanitizers to build with, e.g. address,undefined or thread")
+if(TV_CPP_SANITIZE)
+  add_compile_options(-fsanitize=${TV_CPP_SANITIZE} -fno-omit-frame-pointer -g -O1)
+  add_link_options(-fsanitize=${TV_CPP_SANITIZE})
+  if(TV_CPP_SANITIZE MATCHES "undefined")
+    add_compile_options(-fno-sanitize-recover=undefined)
+  endif()
+endif()
+
 # Coverage builds (scripts/coverage.sh): instrument everything with gcov.
 option(TV_CPP_COVERAGE "Build with gcov instrumentation" OFF)
 if(TV_CPP_COVERAGE)
@@ -47,6 +70,7 @@ else()
     GIT_REPOSITORY https://github.com/gabime/spdlog.git
     GIT_TAG v1.15.3
     GIT_SHALLOW TRUE
+    SYSTEM  # its headers are not ours to warn about
   )
   set(SPDLOG_INSTALL OFF CACHE BOOL "" FORCE)
   set(SPDLOG_BUILD_SHARED OFF CACHE BOOL "" FORCE)
@@ -71,6 +95,7 @@ add_library(tv_core STATIC
   src/model/virtual_channel.cpp
 )
 target_include_directories(tv_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+tv_cpp_warnings(tv_core)
 target_link_libraries(tv_core PUBLIC nlohmann_json::nlohmann_json PkgConfig::CURL
                                      spdlog::spdlog)
 target_compile_definitions(tv_core PUBLIC TV_CPP_VERSION="${TV_CPP_VERSION_FULL}")
@@ -87,12 +112,14 @@ add_library(tv_async STATIC
   src/presenter/virtual_controller.cpp
 )
 target_include_directories(tv_async PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+tv_cpp_warnings(tv_async)
 target_link_libraries(tv_async PUBLIC tv_core PkgConfig::GLIBMM)
 
 add_library(tv_player STATIC
   src/infra/mpv_player.cpp
 )
 target_include_directories(tv_player PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+tv_cpp_warnings(tv_player)
 target_link_libraries(tv_player PUBLIC tv_async PkgConfig::MPV)
 
 add_executable(tv-cpp
@@ -115,6 +142,7 @@ add_executable(tv-cpp
   src/infra/glib_log_bridge.cpp
 )
 target_include_directories(tv-cpp PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+tv_cpp_warnings(tv-cpp)
 target_link_libraries(tv-cpp PRIVATE tv_core tv_async tv_player PkgConfig::GTKMM)
 # X11 wid embedding
 find_package(X11 REQUIRED)

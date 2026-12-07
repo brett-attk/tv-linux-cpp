@@ -40,5 +40,7 @@ Thumbs.db
 *.key
 credentials.json
 
-# Coverage build (scripts/coverage.sh)
+# Coverage and sanitizer builds (scripts/coverage.sh, scripts/sanitize.sh)
 /build-coverage/
+/build-asan/
+/build-tsan/

@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <vector>
@@ -40,9 +41,15 @@ TEST_CASE("player commands before attach are harmless and quick", "[player]") {
   player.play("http://192.168.1.27:5004/auto/v2.1");
   player.stop();
   player.play("http://u:p@h/auto/v2.1");
-  REQUIRE(player.estimated_fps() == 0.0);    // answered by the worker
-  REQUIRE(player.frame_drop_count() == 0);
+  std::atomic<int> metrics_seen{0};
+  std::atomic<bool> metrics_zero{false};
+  player.query_metrics([&](tv::MpvPlayer::Metrics m) {  // answered by the worker
+    metrics_zero = m.fps == 0.0 && m.drops == 0;
+    ++metrics_seen;
+  });
   REQUIRE(std::chrono::steady_clock::now() - started < 500ms);
+  REQUIRE(test::pump_until([&] { return metrics_seen > 0; }, 1s));
+  REQUIRE(metrics_zero);
   REQUIRE(test::pump_until([&] { return logs.contains("before mpv is attached"); }, 1s));
   player.shutdown();
   REQUIRE_FALSE(logs.contains("u:p@"));  // URLs in player logs are redacted
@@ -115,8 +122,26 @@ TEST_CASE("player plays a test pattern in a window and shuts down cleanly",
     player.set_fullscreen(true);
     REQUIRE(test::pump_until([&] { return fullscreen_events > 0; }, 3s));
     player.set_fullscreen(false);
-    REQUIRE(test::pump_until([&] { return player.estimated_fps() > 0.0; }, 5s));
-    REQUIRE(player.frame_drop_count() >= 0);
+    // Shared: queries still queued may answer after this block's locals die.
+    struct Seen {
+      std::atomic<bool> fps{false};
+      std::atomic<bool> drops_valid{true};
+    };
+    auto seen = std::make_shared<Seen>();
+    REQUIRE(test::pump_until(
+        [&] {
+          player.query_metrics([seen](tv::MpvPlayer::Metrics m) {
+            if (m.fps > 0.0) {
+              seen->fps = true;
+            }
+            if (m.drops < 0) {
+              seen->drops_valid = false;
+            }
+          });
+          return seen->fps.load();
+        },
+        5s));
+    REQUIRE(seen->drops_valid);
 
     player.play("http://127.0.0.1:1/auto/v2.1");  // nothing there: logged, not fatal
     REQUIRE(test::pump_until([&] { return logs.contains("Playback ended with error"); }, 5s));

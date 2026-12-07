@@ -175,6 +175,9 @@ void MpvPlayer::submit(Job job) {
 }
 
 void MpvPlayer::attach(int64_t wid) {
+  // attach() runs on the UI thread only. Check, then build the handle without
+  // holding lock_ (mpv_initialize starts threads and talks to the display
+  // server); publish it under the lock.
   {
     std::lock_guard<std::mutex> lock(lock_);
     if (player_ != nullptr || stopping_) {
@@ -182,58 +185,71 @@ void MpvPlayer::attach(int64_t wid) {
                    stopping_ ? "shutting down" : "already attached");
       return;
     }
-    TV_LOG_DEBUG(log::kMpv, "Creating mpv for wid={}", wid);
-    // GTK may have changed the process locale; libmpv requires C numerics.
-    setlocale(LC_NUMERIC, "C");
-    mpv_handle* mpv = mpv_create();
-    if (!mpv) {
-      throw std::runtime_error("mpv_create failed");
-    }
-    // Route libmpv's own log into ours; request only what will be kept.
-    const char* mpv_level =
-        log::mpv_request_level(log::level(log::kLibMpv));
-    if (mpv_request_log_messages(mpv, mpv_level) < 0) {
-      TV_LOG_WARN(log::kMpv, "mpv_request_log_messages({}) failed", mpv_level);
-    }
+  }
+  TV_LOG_DEBUG(log::kMpv, "Creating mpv for wid={}", wid);
+  // GTK may have changed the process locale; libmpv requires C numerics.
+  setlocale(LC_NUMERIC, "C");
+  mpv_handle* mpv = mpv_create();
+  if (!mpv) {
+    throw std::runtime_error("mpv_create failed");
+  }
+  // Route libmpv's own log into ours; request only what will be kept.
+  const char* mpv_level =
+      log::mpv_request_level(log::level(log::kLibMpv));
+  if (mpv_request_log_messages(mpv, mpv_level) < 0) {
+    TV_LOG_WARN(log::kMpv, "mpv_request_log_messages({}) failed", mpv_level);
+  }
 
-    const std::string wid_str = std::to_string(wid);
-    set_option_string(mpv, "wid", wid_str.c_str());
-    set_option_string(mpv, "vo", "x11");
-    set_option_string(mpv, "force-window", "no");
-    set_option_string(mpv, "idle", "yes");
-    set_option_string(mpv, "input-default-bindings", "yes");
-    set_option_string(mpv, "input-vo-keyboard", "yes");
-    set_option_string(mpv, "osc", osc_enabled_.load() ? "yes" : "no");
-    set_option_string(mpv, "keepaspect", "yes");
-    set_option_string(mpv, "keepaspect-window", "no");
-    // Subtitles start off, even when a file marks a track as default
-    // (Jellyfin episodes often do); mpv's `j` key still turns them on.
-    set_option_string(mpv, "sid", "no");
-    // Music channels pass their album cover as an external file.
-    set_option_string(mpv, "audio-display", "external-first");
-    // Channels are direct streams (HDHomeRun, m3u8): never hand a failed
-    // address to yt-dlp, which only re-requests it and delays the error ~10 s.
-    set_option_string(mpv, "ytdl", "no");
-    set_option_string(mpv, "cache", "yes");
-    set_option_string(mpv, "demuxer-max-bytes", "8MiB");
-    set_option_string(mpv, "demuxer-readahead-secs", "1.5");
-    set_option_string(mpv, "volume", std::to_string(volume_.load()).c_str());
+  const std::string wid_str = std::to_string(wid);
+  set_option_string(mpv, "wid", wid_str.c_str());
+  set_option_string(mpv, "vo", "x11");
+  set_option_string(mpv, "force-window", "no");
+  set_option_string(mpv, "idle", "yes");
+  set_option_string(mpv, "input-default-bindings", "yes");
+  set_option_string(mpv, "input-vo-keyboard", "yes");
+  set_option_string(mpv, "osc", osc_enabled_.load() ? "yes" : "no");
+  set_option_string(mpv, "keepaspect", "yes");
+  set_option_string(mpv, "keepaspect-window", "no");
+  // Subtitles start off, even when a file marks a track as default
+  // (Jellyfin episodes often do); mpv's `j` key still turns them on.
+  set_option_string(mpv, "sid", "no");
+  // Music channels pass their album cover as an external file.
+  set_option_string(mpv, "audio-display", "external-first");
+  // Channels are direct streams (HDHomeRun, m3u8): never hand a failed
+  // address to yt-dlp, which only re-requests it and delays the error ~10 s.
+  set_option_string(mpv, "ytdl", "no");
+  set_option_string(mpv, "cache", "yes");
+  set_option_string(mpv, "demuxer-max-bytes", "8MiB");
+  set_option_string(mpv, "demuxer-readahead-secs", "1.5");
+  set_option_string(mpv, "volume", std::to_string(volume_.load()).c_str());
 
-    if (const int rc = mpv_initialize(mpv); rc < 0) {
-      mpv_terminate_destroy(mpv);
-      throw std::runtime_error(std::string("mpv_initialize failed: ") +
-                               mpv_error_string(rc));
+  if (const int rc = mpv_initialize(mpv); rc < 0) {
+    mpv_terminate_destroy(mpv);
+    throw std::runtime_error(std::string("mpv_initialize failed: ") +
+                             mpv_error_string(rc));
+  }
+
+  mpv_observe_property(mpv, 0, "fullscreen", MPV_FORMAT_FLAG);
+  mpv_observe_property(mpv, 0, "pause", MPV_FORMAT_FLAG);
+  mpv_observe_property(mpv, 0, "speed", MPV_FORMAT_DOUBLE);
+  bool published = false;
+  {
+    std::lock_guard<std::mutex> lock(lock_);
+    if (player_ == nullptr && !stopping_) {
+      player_ = mpv;
+      events_stop_ = false;
+      event_thread_ = std::thread([this, mpv] {
+        log::set_thread_name("mpv-events");
+        run_events(mpv);
+      });
+      published = true;
     }
-
-    mpv_observe_property(mpv, 0, "fullscreen", MPV_FORMAT_FLAG);
-    mpv_observe_property(mpv, 0, "pause", MPV_FORMAT_FLAG);
-    mpv_observe_property(mpv, 0, "speed", MPV_FORMAT_DOUBLE);
-    player_ = mpv;
-    events_stop_ = false;
-    event_thread_ = std::thread([this, mpv] {
-      log::set_thread_name("mpv-events");
-      run_events(mpv);
-    });
+  }
+  if (!published) {
+    // Shutdown began while mpv was starting: never publish the handle.
+    mpv_terminate_destroy(mpv);
+    TV_LOG_DEBUG(log::kMpv, "attach(wid={}) abandoned: shutting down", wid);
+    return;
   }
   TV_LOG_INFO(log::kMpv, "mpv initialized (vo=x11, wid={})", wid);
   submit([this] { apply_audio_state(); });
@@ -688,58 +704,24 @@ bool MpvPlayer::toggle_fullscreen() {
   return fullscreen_;
 }
 
-double MpvPlayer::estimated_fps() {
-  auto promise = std::make_shared<std::promise<double>>();
-  auto future = promise->get_future();
-  submit([this, promise] {
+void MpvPlayer::query_metrics(MetricsHandler done) {
+  submit([this, done = std::move(done)] {
     mpv_handle* player = nullptr;
     {
       std::lock_guard<std::mutex> lock(lock_);
       player = player_;
     }
-    double value = 0.0;
-    if (player &&
-        mpv_get_property(player, "estimated-vf-fps", MPV_FORMAT_DOUBLE,
-                         &value) < 0) {
-      value = 0.0;
+    Metrics m;
+    if (player) {
+      if (mpv_get_property(player, "estimated-vf-fps", MPV_FORMAT_DOUBLE, &m.fps) < 0) {
+        m.fps = 0.0;
+      }
+      if (mpv_get_property(player, "frame-drop-count", MPV_FORMAT_INT64, &m.drops) < 0) {
+        m.drops = 0;
+      }
     }
-    try {
-      promise->set_value(value);
-    } catch (...) {
-    }
+    done(m);
   });
-  if (future.wait_for(std::chrono::milliseconds(200)) !=
-      std::future_status::ready) {
-    return 0.0;
-  }
-  return future.get();
-}
-
-int64_t MpvPlayer::frame_drop_count() {
-  auto promise = std::make_shared<std::promise<int64_t>>();
-  auto future = promise->get_future();
-  submit([this, promise] {
-    mpv_handle* player = nullptr;
-    {
-      std::lock_guard<std::mutex> lock(lock_);
-      player = player_;
-    }
-    int64_t value = 0;
-    if (player &&
-        mpv_get_property(player, "frame-drop-count", MPV_FORMAT_INT64,
-                         &value) < 0) {
-      value = 0;
-    }
-    try {
-      promise->set_value(value);
-    } catch (...) {
-    }
-  });
-  if (future.wait_for(std::chrono::milliseconds(200)) !=
-      std::future_status::ready) {
-    return 0;
-  }
-  return future.get();
 }
 
 void MpvPlayer::shutdown() {

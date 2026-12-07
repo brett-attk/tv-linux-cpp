@@ -1,0 +1,27 @@
+# Leaks in system libraries we do not own (one-time caches, globals).
+leak:libgtk-3
+leak:libgdk-3
+leak:libglib-2.0
+leak:libgobject-2.0
+leak:libgio-2.0
+leak:libfontconfig
+leak:libpango
+leak:libharfbuzz
+leak:libmpv
+leak:libX11
+leak:libdbus
+leak:libcurl
+leak:libgnutls
+leak:libp11-kit
+leak:libavcodec
+leak:libavformat
+leak:libavutil
+leak:libswscale
+leak:libva
+leak:libEGL
+leak:libGLX
+leak:libmesa
+leak:libdrm
+leak:libpipewire
+leak:libpulse
+leak:libasound

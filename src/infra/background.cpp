@@ -3,10 +3,11 @@
 #include "infra/log.hpp"
 
 #include <condition_variable>
+#include <deque>
 #include <mutex>
 #include <thread>
 
-#include <glibmm/main.h>
+#include <glib.h>
 
 namespace tv::bg {
 namespace {
@@ -67,11 +68,35 @@ void run(const std::string& name, std::function<void()> work) {
   }
 }
 
-void post(const LifetimePtr& life, std::function<void()> fn) {
-  // g_idle_add is thread-safe; the callback runs on the default main loop.
-  Glib::signal_idle().connect_once([life, fn = std::move(fn)] {
+namespace {
+
+// Results waiting for the UI thread. Workers append under the mutex and wake
+// the main loop with one plain g_idle_add; the UI thread drains the whole
+// queue in that idle callback. Nothing GLib- or sigc-specific is built off the
+// UI thread, and the hand-over is a std::mutex the race detector can see.
+struct PostQueue {
+  std::mutex mutex;
+  std::deque<std::pair<LifetimePtr, std::function<void()>>> items;
+  bool scheduled = false;
+};
+
+// Leaked on purpose, like the tracker: workers may post during exit.
+PostQueue& post_queue() {
+  static PostQueue* instance = new PostQueue;
+  return *instance;
+}
+
+gboolean drain_posts(gpointer) {
+  PostQueue& q = post_queue();
+  std::deque<std::pair<LifetimePtr, std::function<void()>>> batch;
+  {
+    std::lock_guard<std::mutex> lock(q.mutex);
+    batch.swap(q.items);
+    q.scheduled = false;
+  }
+  for (auto& [life, fn] : batch) {
     if (!life || !life->alive()) {
-      return;
+      continue;
     }
     try {
       fn();
@@ -81,7 +106,24 @@ void post(const LifetimePtr& life, std::function<void()> fn) {
     } catch (...) {
       TV_LOG_ERROR(log::kApp, "UI callback from a background task failed");
     }
-  });
+  }
+  return G_SOURCE_REMOVE;
+}
+
+}  // namespace
+
+void post(const LifetimePtr& life, std::function<void()> fn) {
+  PostQueue& q = post_queue();
+  bool schedule = false;
+  {
+    std::lock_guard<std::mutex> lock(q.mutex);
+    q.items.emplace_back(life, std::move(fn));
+    schedule = !q.scheduled;
+    q.scheduled = true;
+  }
+  if (schedule) {
+    g_idle_add(&drain_posts, nullptr);  // thread-safe; runs on the default main loop
+  }
 }
 
 int in_flight() {

@@ -7,6 +7,7 @@
 namespace tv {
 
 class MpvPlayer;
+class UiWatchdog;
 
 namespace perf {
 
@@ -27,10 +28,13 @@ int64_t elapsed_ms();
 std::string channel_url();
 
 /**
- * Emit PERF_READY to stdout and start a 1 Hz PERF_MPV timer while enabled.
- * safe to call once after mpv is attached; no-op if perf mode is off.
+ * Emit PERF_READY to stdout and start a 1 Hz timer while enabled that prints
+ * PERF_MPV (frame rate, dropped frames; read on the player worker) and
+ * PERF_STALL (the UI thread's worst hitch since playback began, and how many
+ * heartbeats ran later than the watchdog's budget). Safe to call once after
+ * mpv is attached; no-op if perf mode is off.
  */
-void on_player_ready(MpvPlayer& player);
+void on_player_ready(MpvPlayer& player, UiWatchdog& watchdog);
 
 /** Stop the metrics timer (e.g. on shutdown). */
 void shutdown();

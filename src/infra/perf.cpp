@@ -2,6 +2,7 @@
 
 #include "infra/log.hpp"
 #include "infra/mpv_player.hpp"
+#include "infra/ui_watchdog.hpp"
 
 #include <atomic>
 #include <cctype>
@@ -23,6 +24,7 @@ Clock::time_point g_start{};
 std::atomic<bool> g_ready_emitted{false};
 sigc::connection g_metrics_conn;
 MpvPlayer* g_player = nullptr;
+UiWatchdog* g_watchdog = nullptr;
 
 bool env_truthy(const char* value) {
   if (!value || value[0] == '\0') {
@@ -37,18 +39,28 @@ bool env_truthy(const char* value) {
 
 bool on_metrics_tick() {
   MpvPlayer* player = nullptr;
+  UiWatchdog* watchdog = nullptr;
   {
     std::lock_guard<std::mutex> lock(g_mutex);
     player = g_player;
+    watchdog = g_watchdog;
   }
   if (!player || !enabled()) {
     return false;
   }
-  const double fps = player->estimated_fps();
-  const int64_t drops = player->frame_drop_count();
-  std::fprintf(stdout, "PERF_MPV fps=%.3f drops=%lld\n", fps,
-               static_cast<long long>(drops));
-  std::fflush(stdout);
+  // Read on the player worker and printed from there: the UI thread never
+  // waits for mpv, so measuring does not cause the hitches it measures.
+  player->query_metrics([](MpvPlayer::Metrics m) {
+    std::fprintf(stdout, "PERF_MPV fps=%.3f drops=%lld\n", m.fps,
+                 static_cast<long long>(m.drops));
+    std::fflush(stdout);
+  });
+  if (watchdog) {
+    std::fprintf(stdout, "PERF_STALL max_ms=%lld over_budget=%d budget_ms=%lld\n",
+                 watchdog->max_late_ms(), watchdog->late_beats(),
+                 static_cast<long long>(watchdog->budget().count()));
+    std::fflush(stdout);
+  }
   return true;
 }
 
@@ -84,7 +96,7 @@ std::string channel_url() {
   return value ? std::string(value) : std::string();
 }
 
-void on_player_ready(MpvPlayer& player) {
+void on_player_ready(MpvPlayer& player, UiWatchdog& watchdog) {
   if (!enabled()) {
     TV_LOG_DEBUG(log::kPerf, "TV_CPP_PERF not enabled; skipping PERF_READY");
     return;
@@ -96,7 +108,9 @@ void on_player_ready(MpvPlayer& player) {
   {
     std::lock_guard<std::mutex> lock(g_mutex);
     g_player = &player;
+    g_watchdog = &watchdog;
   }
+  watchdog.reset_lateness();  // the budget covers playback, not window start-up
 
   // Ensure harness can see lines immediately when stdout is redirected.
   setvbuf(stdout, nullptr, _IOLBF, 0);
@@ -119,6 +133,7 @@ void shutdown() {
   }
   std::lock_guard<std::mutex> lock(g_mutex);
   g_player = nullptr;
+  g_watchdog = nullptr;
 }
 
 }  // namespace perf

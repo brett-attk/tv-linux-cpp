@@ -100,3 +100,24 @@ TEST_CASE("UI watchdog reports a blocked main loop", "[async][watchdog]") {
   REQUIRE(logs.contains("UI thread unresponsive for"));
   REQUIRE(logs.contains("UI thread responsive again after"));
 }
+
+TEST_CASE("UI watchdog measures short hitches against its budget", "[async][watchdog]") {
+  Glib::init();
+  tv::UiWatchdog dog(1000ms, 10ms, 50ms);
+  test::pump_for(100ms);
+  dog.reset_lateness();
+  test::pump_for(100ms);  // healthy: nothing over budget
+  REQUIRE(dog.late_beats() == 0);
+  REQUIRE(dog.max_late_ms() < 50);
+
+  std::this_thread::sleep_for(120ms);  // a hitch too short to warn about
+  test::pump_for(50ms);
+  REQUIRE(dog.stalls() == 0);
+  REQUIRE(dog.late_beats() == 1);
+  REQUIRE(dog.max_late_ms() >= 100);
+
+  dog.reset_lateness();
+  REQUIRE(dog.late_beats() == 0);
+  REQUIRE(dog.max_late_ms() == 0);
+  REQUIRE(dog.budget() == 50ms);
+}

@@ -12,6 +12,10 @@ MAX_IDLE_RSS_KB="${PERF_MAX_IDLE_RSS_KB:-204800}"       # 200 MiB
 MAX_PLAY_RSS_KB="${PERF_MAX_PLAY_RSS_KB:-460800}"       # 450 MiB
 MIN_MEAN_FPS="${PERF_MIN_MEAN_FPS:-25}"
 MAX_DROP_DELTA="${PERF_MAX_DROP_DELTA:-30}"
+# The UI thread's worst hitch during playback, and how many 10 ms heartbeats
+# may run more than 50 ms late (see UiWatchdog). 0 means none at all.
+MAX_STALL_MS="${PERF_MAX_STALL_MS:-50}"
+MAX_LATE_BEATS="${PERF_MAX_LATE_BEATS:-0}"
 SAMPLE_SECS="${PERF_SAMPLE_SECS:-10}"
 
 die() { echo "perf_smoke: ERROR: $*" >&2; exit 1; }
@@ -36,7 +40,7 @@ cleanup() {
     kill "$FFMPEG_PID" 2>/dev/null || true
     wait "$FFMPEG_PID" 2>/dev/null || true
   fi
-  rm -rf "$TMP"
+  [[ -n "${PERF_KEEP_LOG:-}" ]] && cp "${TMP}/app.log" "$PERF_KEEP_LOG" 2>/dev/null; rm -rf "$TMP"
 }
 trap cleanup EXIT
 
@@ -84,7 +88,7 @@ printf '%s\n' '{ "osc_enabled": false }' >"${XDG_CONFIG_HOME}/tv-cpp/settings.js
 APP_LOG="${TMP}/app.log"
 echo "perf_smoke: launching tv-cpp under Xvfb"
 set +e
-TV_CPP_PERF=1 \
+TV_CPP_PERF=1 TV_CPP_LOG="${TV_CPP_LOG:-info}" \
 TV_CPP_PERF_CHANNEL_URL="${STREAM_URL}" \
 GDK_BACKEND=x11 \
 xvfb-run -a -s "-screen 0 1280x720x24" \
@@ -177,16 +181,24 @@ if [[ "$DROP_DELTA" -lt 0 ]]; then
   DROP_DELTA=0
 fi
 
-echo "perf_smoke: mean_fps=${MEAN_FPS} drop_delta=${DROP_DELTA} play_rss_kb=${PLAY_RSS_KB}"
-echo "perf_smoke: samples=${MPV_COUNT} thresholds: launch<=${MAX_LAUNCH_MS}ms idle_rss<=${MAX_IDLE_RSS_KB}KB play_rss<=${MAX_PLAY_RSS_KB}KB fps>=${MIN_MEAN_FPS} drops<=${MAX_DROP_DELTA}"
+STALL_LINE="$(grep '^PERF_STALL ' "${APP_LOG}" | tail -1 || true)"
+[[ -n "$STALL_LINE" ]] || die "no PERF_STALL samples collected"
+STALL_MS="$(sed -n 's/.*max_ms=\([0-9][0-9]*\).*/\1/p' <<<"$STALL_LINE")"
+LATE_BEATS="$(sed -n 's/.*over_budget=\([0-9][0-9]*\).*/\1/p' <<<"$STALL_LINE")"
+
+echo "perf_smoke: mean_fps=${MEAN_FPS} drop_delta=${DROP_DELTA} play_rss_kb=${PLAY_RSS_KB} ui_stall_max_ms=${STALL_MS} ui_late_beats=${LATE_BEATS}"
+echo "perf_smoke: samples=${MPV_COUNT} thresholds: launch<=${MAX_LAUNCH_MS}ms idle_rss<=${MAX_IDLE_RSS_KB}KB play_rss<=${MAX_PLAY_RSS_KB}KB fps>=${MIN_MEAN_FPS} drops<=${MAX_DROP_DELTA} ui_stall<=${MAX_STALL_MS}ms late_beats<=${MAX_LATE_BEATS}"
 
 FAIL=0
+set +e
 python3 - <<PY
 launch = int("${LAUNCH_MS}")
 idle = int("${IDLE_RSS_KB}")
 play = int("${PLAY_RSS_KB}")
 fps = float("${MEAN_FPS}")
 drops = int("${DROP_DELTA}")
+stall = int("${STALL_MS}")
+late = int("${LATE_BEATS}")
 fail = 0
 def check(ok, msg):
     global fail
@@ -198,9 +210,12 @@ check(idle <= int("${MAX_IDLE_RSS_KB}"), f"idle RSS {idle} KB <= ${MAX_IDLE_RSS_
 check(play <= int("${MAX_PLAY_RSS_KB}"), f"playback RSS {play} KB <= ${MAX_PLAY_RSS_KB} KB")
 check(fps >= float("${MIN_MEAN_FPS}"), f"mean fps {fps} >= ${MIN_MEAN_FPS}")
 check(drops <= int("${MAX_DROP_DELTA}"), f"frame-drop delta {drops} <= ${MAX_DROP_DELTA}")
+check(stall <= int("${MAX_STALL_MS}"), f"UI thread worst hitch {stall} ms <= ${MAX_STALL_MS} ms")
+check(late <= int("${MAX_LATE_BEATS}"), f"UI heartbeats over budget {late} <= ${MAX_LATE_BEATS}")
 raise SystemExit(fail)
 PY
 FAIL=$?
+set -e
 
 # Tear down app cleanly before trap.
 if [[ -n "${TV_PID:-}" ]] && kill -0 "$TV_PID" 2>/dev/null; then

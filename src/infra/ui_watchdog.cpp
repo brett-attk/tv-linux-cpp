@@ -13,11 +13,22 @@ long long UiWatchdog::now_ms() {
 }
 
 UiWatchdog::UiWatchdog(std::chrono::milliseconds threshold,
-                       std::chrono::milliseconds beat)
-    : threshold_(threshold), beat_(beat), last_beat_ms_(now_ms()) {
+                       std::chrono::milliseconds beat,
+                       std::chrono::milliseconds budget)
+    : threshold_(threshold), beat_(beat), budget_(budget), last_beat_ms_(now_ms()) {
   heartbeat_ = Glib::signal_timeout().connect(
       [this] {
-        last_beat_ms_.store(now_ms());
+        const long long now = now_ms();
+        const long long late = now - last_beat_ms_.exchange(now) - beat_.count();
+        if (late > 0) {
+          long long seen = max_late_ms_.load();
+          while (late > seen && !max_late_ms_.compare_exchange_weak(seen, late)) {
+          }
+          if (late > budget_.count()) {
+            ++late_beats_;
+            TV_LOG_DEBUG(log::kUi, "UI thread hitch: heartbeat ran {} ms late", late);
+          }
+        }
         return true;
       },
       static_cast<unsigned int>(beat_.count()));
@@ -25,6 +36,14 @@ UiWatchdog::UiWatchdog(std::chrono::milliseconds threshold,
     log::set_thread_name("ui-watchdog");
     watch();
   });
+}
+
+void UiWatchdog::reset_lateness() {
+  // Called on the UI thread, which is therefore responsive now: measure the
+  // next heartbeat from here, not from whatever ran before the reset.
+  last_beat_ms_ = now_ms();
+  max_late_ms_ = 0;
+  late_beats_ = 0;
 }
 
 UiWatchdog::~UiWatchdog() {

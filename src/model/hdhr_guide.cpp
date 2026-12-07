@@ -347,10 +347,11 @@ std::string format_clock(std::int64_t unix_seconds) {
   std::tm local{};
   localtime_r(&t, &local);
   char buf[32];
-  if (std::strftime(buf, sizeof(buf), "%-I:%M %p", &local) == 0) {
+  // "%I" pads the hour ("08:00 PM"); drop the zero ("%-I" is a glibc extension).
+  if (std::strftime(buf, sizeof(buf), "%I:%M %p", &local) == 0) {
     return {};
   }
-  return buf;
+  return buf[0] == '0' ? std::string(buf + 1) : std::string(buf);
 }
 
 std::string format_now_line(const NowNext& info) {

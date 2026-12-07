@@ -3,6 +3,7 @@ FetchContent_Declare(
   Catch2
   GIT_REPOSITORY https://github.com/catchorg/Catch2.git
   GIT_TAG v3.5.4
+  SYSTEM  # its headers are not ours to warn about
 )
 FetchContent_MakeAvailable(Catch2)
 
@@ -13,6 +14,7 @@ add_executable(tv_core_tests
   test_virtual_card.cpp test_navidrome.cpp)
 target_link_libraries(tv_core_tests PRIVATE tv_core tv_async tv_player Catch2::Catch2WithMain)
 target_include_directories(tv_core_tests PRIVATE ${CMAKE_SOURCE_DIR}/src)
+tv_cpp_warnings(tv_core_tests)
 target_compile_definitions(tv_core_tests PRIVATE TV_CPP_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 find_package(X11 REQUIRED)
 target_link_libraries(tv_core_tests PRIVATE X11::X11)

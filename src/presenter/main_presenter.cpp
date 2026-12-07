@@ -19,7 +19,9 @@
 namespace tv {
 
 MainPresenter::MainPresenter(MainWindow& window)
-    : watchdog_(),
+    // A finer heartbeat while measuring, so hitches of a few frames show.
+    : watchdog_(std::chrono::milliseconds(750),
+                std::chrono::milliseconds(perf::enabled() ? 10 : 100)),
       window_(window),
       settings_(AppSettings::load()),
       store_(),
@@ -160,7 +162,7 @@ void MainPresenter::on_video_realize() {
   }
 
   // Perf harness: report ready, optionally auto-play a synthetic stream URL.
-  perf::on_player_ready(player_);
+  perf::on_player_ready(player_, watchdog_);
   if (perf::enabled()) {
     const std::string url = perf::channel_url();
     if (!url.empty()) {

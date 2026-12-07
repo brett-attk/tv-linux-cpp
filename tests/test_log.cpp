@@ -304,7 +304,7 @@ TEST_CASE("redact masks credential headers", "[log][redact]") {
 }
 
 TEST_CASE("logged messages are redacted everywhere", "[log][redact]") {
-  Capture cap({Level::info});
+  Capture cap({Level::info, {}});
   TV_LOG_DEBUG("net", "GET {}", "http://u:SECRET-A@h/x?token=SECRET-B");
   TV_LOG_INFO("libmpv", "cplayer: Playing: {}", "http://h/live/bob/SECRET-C/1.ts");
   TV_LOG_ERROR("net", "failed {}", "http://u:SECRET-D@h/");
