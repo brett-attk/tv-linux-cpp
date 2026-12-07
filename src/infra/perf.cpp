@@ -1,4 +1,5 @@
 #include "infra/perf.hpp"
+#include "util/text.hpp"
 
 #include "infra/log.hpp"
 #include "infra/mpv_player.hpp"
@@ -30,10 +31,7 @@ bool env_truthy(const char* value) {
   if (!value || value[0] == '\0') {
     return false;
   }
-  std::string lower(value);
-  for (char& c : lower) {
-    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-  }
+  const std::string lower = to_lower(value);
   return lower != "0" && lower != "false" && lower != "no" && lower != "off";
 }
 

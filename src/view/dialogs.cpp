@@ -1,4 +1,5 @@
 #include "view/dialogs.hpp"
+#include "util/text.hpp"
 
 #include "app.hpp"
 #include "infra/app_icon.hpp"
@@ -79,15 +80,6 @@ ChannelDialog::ChannelDialog(Gtk::Window& parent, const Glib::ustring& title,
 std::optional<std::pair<std::string, std::string>> ChannelDialog::get_values() {
   const std::string name = name_entry_.get_text();
   const std::string url = url_entry_.get_text();
-  auto trim = [](std::string s) {
-    while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) {
-      s.erase(s.begin());
-    }
-    while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) {
-      s.pop_back();
-    }
-    return s;
-  };
   const std::string name_t = trim(name);
   const std::string url_t = trim(url);
   if (name_t.empty()) {

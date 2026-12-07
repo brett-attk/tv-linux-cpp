@@ -57,7 +57,16 @@ class MainPresenter {
 
  private:
   /** Manage Connections, opened on `tab` over `parent` (default: the main window). */
+  // Wiring, called once from the constructor.
+  void make_guide();
+  void make_signal();
+  void make_virtual();
+
   void open_connections(ConnectionsDialog::Tab tab, Gtk::Window* parent = nullptr);
+  /** Manage Connections' tabs: what each shows and what its actions do. */
+  HdhrPanel::Config hdhr_config();
+  ServerLoginPanel::Config jellyfin_config();
+  ServerLoginPanel::Config navidrome_config();
   ServerLoginPanel::State jellyfin_state() const;
   ServerLoginPanel::State navidrome_state() const;
   /** Saves a sign-in (or sign-out) and hands it to the virtual channels. */

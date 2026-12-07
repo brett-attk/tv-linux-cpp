@@ -1,4 +1,5 @@
 #include "model/hdhomerun.hpp"
+#include "util/text.hpp"
 
 #include "infra/log.hpp"
 
@@ -12,20 +13,6 @@
 
 namespace tv {
 namespace {
-
-std::string trim_copy(std::string s) {
-  auto not_space = [](unsigned char c) { return !std::isspace(c); };
-  s.erase(s.begin(), std::find_if(s.begin(), s.end(), not_space));
-  s.erase(std::find_if(s.rbegin(), s.rend(), not_space).base(), s.end());
-  return s;
-}
-
-std::string to_lower(std::string s) {
-  for (char& c : s) {
-    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-  }
-  return s;
-}
 
 struct UrlParts {
   std::string scheme;
@@ -151,7 +138,7 @@ std::vector<std::string> parse_tags(const nlohmann::json& raw) {
   }
   if (raw.is_array()) {
     for (const auto& item : raw) {
-      const std::string text = trim_copy(item.is_string() ? item.get<std::string>()
+      const std::string text = trim(item.is_string() ? item.get<std::string>()
                                                           : item.dump());
       if (!text.empty()) {
         tags.push_back(text);
@@ -159,14 +146,14 @@ std::vector<std::string> parse_tags(const nlohmann::json& raw) {
     }
     return tags;
   }
-  std::string text = trim_copy(raw.is_string() ? raw.get<std::string>() : raw.dump());
+  std::string text = trim(raw.is_string() ? raw.get<std::string>() : raw.dump());
   if (text.empty()) {
     return tags;
   }
   std::stringstream ss(text);
   std::string part;
   while (std::getline(ss, part, ',')) {
-    part = trim_copy(part);
+    part = trim(part);
     if (!part.empty()) {
       tags.push_back(part);
     }
@@ -219,8 +206,8 @@ bool HdhrChannel::has_drm() const {
 }
 
 std::string HdhrChannel::display_name() const {
-  const std::string number = trim_copy(guide_number);
-  const std::string name = trim_copy(guide_name);
+  const std::string number = trim(guide_number);
+  const std::string name = trim(guide_name);
   std::string label;
   if (!number.empty() && !name.empty()) {
     label = number + "  " + name;
@@ -238,7 +225,7 @@ std::string HdhrChannel::display_name() const {
 }
 
 std::string normalize_device_url(const std::string& user_input) {
-  std::string text = trim_copy(user_input);
+  std::string text = trim(user_input);
   if (text.empty()) {
     throw HdhrError("Enter an HDHomeRun device URL or IP address.");
   }
@@ -264,7 +251,7 @@ std::string normalize_device_url(const std::string& user_input) {
 
 std::string validate_fetch_url(const std::string& url,
                                const std::optional<std::string>& allowed_hostname) {
-  const std::string text = trim_copy(url);
+  const std::string text = trim(url);
   UrlParts parts;
   if (!parse_url(text, parts) ||
       (parts.scheme != "http" && parts.scheme != "https") || parts.netloc.empty()) {
@@ -454,9 +441,9 @@ std::vector<HdhrChannel> parse_lineup(const nlohmann::json& payload) {
     }
     std::string url;
     if (item.contains("URL") && item["URL"].is_string()) {
-      url = trim_copy(item["URL"].get<std::string>());
+      url = trim(item["URL"].get<std::string>());
     } else if (item.contains("url") && item["url"].is_string()) {
-      url = trim_copy(item["url"].get<std::string>());
+      url = trim(item["url"].get<std::string>());
     }
     if (url.empty()) {
       ++skipped;
@@ -466,23 +453,23 @@ std::vector<HdhrChannel> parse_lineup(const nlohmann::json& payload) {
     channel.url = url;
     if (item.contains("GuideNumber")) {
       channel.guide_number =
-          trim_copy(item["GuideNumber"].is_string()
+          trim(item["GuideNumber"].is_string()
                         ? item["GuideNumber"].get<std::string>()
                         : item["GuideNumber"].dump());
     } else if (item.contains("guideNumber")) {
       channel.guide_number =
-          trim_copy(item["guideNumber"].is_string()
+          trim(item["guideNumber"].is_string()
                         ? item["guideNumber"].get<std::string>()
                         : item["guideNumber"].dump());
     }
     if (item.contains("GuideName")) {
       channel.guide_name =
-          trim_copy(item["GuideName"].is_string()
+          trim(item["GuideName"].is_string()
                         ? item["GuideName"].get<std::string>()
                         : item["GuideName"].dump());
     } else if (item.contains("guideName")) {
       channel.guide_name =
-          trim_copy(item["guideName"].is_string()
+          trim(item["guideName"].is_string()
                         ? item["guideName"].get<std::string>()
                         : item["guideName"].dump());
     }
@@ -528,9 +515,9 @@ std::string resolve_lineup_url(const std::string& base_url, double timeout,
   if (data.is_object()) {
     std::string lineup;
     if (data.contains("LineupURL") && data["LineupURL"].is_string()) {
-      lineup = trim_copy(data["LineupURL"].get<std::string>());
+      lineup = trim(data["LineupURL"].get<std::string>());
     } else if (data.contains("lineupURL") && data["lineupURL"].is_string()) {
-      lineup = trim_copy(data["lineupURL"].get<std::string>());
+      lineup = trim(data["lineupURL"].get<std::string>());
     }
     if (!lineup.empty()) {
       try {
@@ -558,7 +545,7 @@ std::vector<HdhrChannel> fetch_lineup(const std::string& user_url, double timeou
   const JsonGetter getter = getter_arg ? getter_arg : default_getter();
   TV_LOG_INFO(log::kHdhr, "Fetching HDHomeRun lineup for {}", user_url);
   try {
-    std::string text = trim_copy(user_url);
+    std::string text = trim(user_url);
     if (text.find("://") == std::string::npos) {
       text = "http://" + text;
     }

@@ -1,4 +1,5 @@
 #include "model/channel_store.hpp"
+#include "util/text.hpp"
 
 #include "infra/log.hpp"
 #include "infra/paths.hpp"
@@ -38,13 +39,6 @@ ChannelStore::ChannelStore(fs::path path)
 }
 
 std::string ChannelStore::new_id() { return random_hex_id(); }
-
-std::string ChannelStore::trim(std::string s) {
-  auto not_space = [](unsigned char c) { return !std::isspace(c); };
-  s.erase(s.begin(), std::find_if(s.begin(), s.end(), not_space));
-  s.erase(std::find_if(s.rbegin(), s.rend(), not_space).base(), s.end());
-  return s;
-}
 
 void ChannelStore::load() {
   std::error_code ec;

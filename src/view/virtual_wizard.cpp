@@ -1,4 +1,5 @@
 #include "view/virtual_wizard.hpp"
+#include "util/text.hpp"
 
 #include "infra/log.hpp"
 #include "view/channel_type_icon.hpp"
@@ -12,13 +13,6 @@ namespace tv {
 namespace {
 
 constexpr const char* kStepNames[] = {"Type", "What to air", "Choose", "Options", "Preview"};
-
-std::string lower(std::string s) {
-  for (char& c : s) {
-    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-  }
-  return s;
-}
 
 std::string kind_noun(SourceKind kind, bool music) {
   switch (kind) {
@@ -319,12 +313,12 @@ Gtk::Widget* VirtualWizard::build_pick_page() {
   store_ = Gtk::ListStore::create(columns_);
   filter_ = Gtk::TreeModelFilter::create(store_);
   filter_->set_visible_func([this](const Gtk::TreeModel::const_iterator& it) {
-    const std::string needle = lower(search_.get_text());
+    const std::string needle = to_lower(search_.get_text());
     if (needle.empty()) {
       return true;
     }
     const Glib::ustring label = (*it)[columns_.label];
-    return lower(label).find(needle) != std::string::npos;
+    return to_lower(label).find(needle) != std::string::npos;
   });
   tree_.set_model(filter_);
   tree_.set_headers_visible(false);

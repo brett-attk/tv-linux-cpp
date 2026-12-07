@@ -45,54 +45,10 @@ MainPresenter::MainPresenter(MainWindow& window, ConnectionHooks hooks)
   window_.controls().set_osc_active(settings_.osc_enabled);
   window_.channels().reload(store_.list());
   window_.channels().set_rebuild_handler([this] { rebuild_schedule(); });
-  // Controllers only ever call these on the UI thread.
-  auto guide_deps = GuideController::default_deps();
-  guide_deps.may_share_device = [this](const std::string& device_base) {
-    return settings_.guide_consent_for(device_base);
-  };
-  guide_deps.show_channel = [this](const std::string& id, const std::string& line,
-                                   const std::string& tooltip) {
-    window_.channels().set_guide_info(id, line, tooltip);
-  };
-  guide_deps.show_playing = [this](const std::string& details) {
-    if (!current_ || !is_virtual(*current_)) {  // virtual channels have their own
-      window_.controls().set_now_show(details);
-    }
-  };
-  guide_ = std::make_unique<GuideController>(std::move(guide_deps),
-                                             settings_.guide_enabled);
-  guide_->set_channels(stream_channels(store_.list()));
-
-  auto signal_deps = SignalController::default_deps();
-  signal_deps.show = [this](const std::string& id, std::optional<SignalColor> color,
-                            const std::string& tooltip, bool live) {
-    window_.channels().set_signal(id, color, tooltip, live);
-  };
-  signal_ = std::make_unique<SignalController>(std::move(signal_deps));
-  signal_->set_channels(stream_channels(store_.list()));
-
-  auto virtual_deps = VirtualController::default_deps();
-  virtual_deps.show_channel = [this](const std::string& id, const std::string& line,
-                                     const std::string& tooltip) {
-    window_.channels().set_guide_info(id, line, tooltip);
-  };
-  virtual_deps.show_playing = [this](const std::string& details) {
-    if (current_ && is_virtual(*current_)) {
-      window_.controls().set_now_show(details);
-    }
-  };
-  virtual_deps.play = [this](const std::string& url, const PlayOptions& options) {
-    return player_.play(url, options);
-  };
-  virtual_deps.show_card = [this](const std::string& text) { return player_.show_card(text); };
-  virtual_deps.show_overlay = [this](std::optional<std::string> text) {
-    player_.set_overlay(std::move(text));
-  };
-  virtual_deps.seek = [this](double seconds) { player_.seek_to(seconds); };
-  virtual_deps.query_position = [this](std::function<void(std::optional<double>)> done) {
-    player_.query_position(std::move(done));
-  };
-  virtual_ = std::make_unique<VirtualController>(std::move(virtual_deps));
+  // Controllers only ever call back on the UI thread.
+  make_guide();
+  make_signal();
+  make_virtual();
   jellyfin_auth_ = load_jellyfin_auth();
   navidrome_auth_ = load_navidrome_auth();
   TV_LOG_DEBUG(log::kPresenter, "Read settings, {} channel(s) and sign-ins in {} ms",
@@ -118,6 +74,152 @@ MainPresenter::MainPresenter(MainWindow& window, ConnectionHooks hooks)
       sigc::mem_fun(*this, &MainPresenter::on_key_press), false);
   window_.signal_window_state_event().connect(
       sigc::mem_fun(*this, &MainPresenter::on_window_state));
+}
+
+void MainPresenter::make_guide() {
+  auto guide_deps = GuideController::default_deps();
+  guide_deps.may_share_device = [this](const std::string& device_base) {
+    return settings_.guide_consent_for(device_base);
+  };
+  guide_deps.show_channel = [this](const std::string& id, const std::string& line,
+                                   const std::string& tooltip) {
+    window_.channels().set_guide_info(id, line, tooltip);
+  };
+  guide_deps.show_playing = [this](const std::string& details) {
+    if (!current_ || !is_virtual(*current_)) {  // virtual channels have their own
+      window_.controls().set_now_show(details);
+    }
+  };
+  guide_ = std::make_unique<GuideController>(std::move(guide_deps),
+                                             settings_.guide_enabled);
+  guide_->set_channels(stream_channels(store_.list()));
+}
+
+void MainPresenter::make_signal() {
+  auto signal_deps = SignalController::default_deps();
+  signal_deps.show = [this](const std::string& id, std::optional<SignalColor> color,
+                            const std::string& tooltip, bool live) {
+    window_.channels().set_signal(id, color, tooltip, live);
+  };
+  signal_ = std::make_unique<SignalController>(std::move(signal_deps));
+  signal_->set_channels(stream_channels(store_.list()));
+}
+
+void MainPresenter::make_virtual() {
+  auto virtual_deps = VirtualController::default_deps();
+  virtual_deps.show_channel = [this](const std::string& id, const std::string& line,
+                                     const std::string& tooltip) {
+    window_.channels().set_guide_info(id, line, tooltip);
+  };
+  virtual_deps.show_playing = [this](const std::string& details) {
+    if (current_ && is_virtual(*current_)) {
+      window_.controls().set_now_show(details);
+    }
+  };
+  virtual_deps.play = [this](const std::string& url, const PlayOptions& options) {
+    return player_.play(url, options);
+  };
+  virtual_deps.show_card = [this](const std::string& text) { return player_.show_card(text); };
+  virtual_deps.show_overlay = [this](std::optional<std::string> text) {
+    player_.set_overlay(std::move(text));
+  };
+  virtual_deps.seek = [this](double seconds) { player_.seek_to(seconds); };
+  virtual_deps.query_position = [this](std::function<void(std::optional<double>)> done) {
+    player_.query_position(std::move(done));
+  };
+  virtual_ = std::make_unique<VirtualController>(std::move(virtual_deps));
+}
+
+HdhrPanel::Config MainPresenter::hdhr_config() {
+  HdhrPanel::Config hdhr;
+  for (const auto& c : store_.list()) {
+    hdhr.existing_urls.push_back(c.url);
+  }
+  hdhr.guide_consent = settings_.guide_consent;
+  hdhr.on_add = [this](const std::vector<HdhrChannel>& selected,
+                       const std::optional<std::string>& device_base, bool share) {
+    return add_hdhr_channels(selected, device_base, share);
+  };
+  hdhr.discover = hooks_.discover_tuners;
+  hdhr.fetch_lineup = hooks_.fetch_lineup;
+  return hdhr;
+}
+
+ServerLoginPanel::Config MainPresenter::jellyfin_config() {
+  ServerLoginPanel::Config jellyfin;
+  jellyfin.service = "Jellyfin";
+  jellyfin.placeholder = "http://192.168.1.40:8096";
+  jellyfin.purpose = "Sign in to use your Jellyfin library for virtual channels.";
+  jellyfin.state = jellyfin_state();
+  jellyfin.discover = hooks_.discover_jellyfin ? hooks_.discover_jellyfin : [] {
+    std::vector<ConnectionPanel::Server> out;
+    for (const auto& server : discover_jellyfin_servers()) {
+      out.push_back({server.label(), server.address, ""});
+    }
+    return out;
+  };
+  jellyfin.normalize = [](const std::string& url) { return normalize_jellyfin_url(url); };
+  // Written on the panel's worker before it reports success; read on the UI thread.
+  auto jf_signed_in = std::make_shared<JellyfinAuth>();
+  jellyfin.sign_in = [jf_signed_in, device = jellyfin_auth_.device_id](
+                         const std::string& server, const std::string& user,
+                         const std::string& password) {
+    *jf_signed_in = JellyfinClient::sign_in(server, user, password, device);
+  };
+  jellyfin.on_signed_in = [this, jf_signed_in] {
+    apply_jellyfin_auth(*jf_signed_in);
+    return jellyfin_state();
+  };
+  jellyfin.on_sign_out = [this] {
+    const JellyfinAuth old = jellyfin_auth_;
+    bg::run("jf-sign-out", [old] { JellyfinClient(old).sign_out(); });
+    // Keep the address, name and device id so signing in again is quick.
+    JellyfinAuth auth;
+    auth.server_url = old.server_url;
+    auth.server_name = old.server_name;
+    auth.user_name = old.user_name;
+    auth.device_id = old.device_id;
+    TV_LOG_INFO(log::kPresenter, "Signed out of Jellyfin");
+    apply_jellyfin_auth(std::move(auth));
+    return jellyfin_state();
+  };
+  return jellyfin;
+}
+
+ServerLoginPanel::Config MainPresenter::navidrome_config() {
+  ServerLoginPanel::Config navidrome;
+  navidrome.service = "Navidrome";
+  navidrome.placeholder = "http://192.168.1.40:4533";
+  navidrome.purpose = "Sign in to use your Navidrome library for music channels.";
+  navidrome.state = navidrome_state();
+  navidrome.discover = hooks_.discover_navidrome ? hooks_.discover_navidrome : [] {
+    std::vector<ConnectionPanel::Server> out;
+    for (const auto& server : discover_navidrome_servers()) {
+      out.push_back({server.label(), server.address, ""});
+    }
+    return out;
+  };
+  navidrome.normalize = [](const std::string& url) { return normalize_navidrome_url(url); };
+  auto nd_signed_in = std::make_shared<NavidromeAuth>();
+  navidrome.sign_in = [nd_signed_in](const std::string& server, const std::string& user,
+                                     const std::string& password) {
+    *nd_signed_in = NavidromeClient::sign_in(server, user, password);
+  };
+  navidrome.on_signed_in = [this, nd_signed_in] {
+    apply_navidrome_auth(*nd_signed_in);
+    return navidrome_state();
+  };
+  navidrome.on_sign_out = [this] {
+    // Subsonic has no sessions to end: forgetting the token is signing out.
+    NavidromeAuth auth;
+    auth.server_url = navidrome_auth_.server_url;
+    auth.server_name = navidrome_auth_.server_name;
+    auth.user = navidrome_auth_.user;
+    TV_LOG_INFO(log::kPresenter, "Signed out of Navidrome");
+    apply_navidrome_auth(std::move(auth));
+    return navidrome_state();
+  };
+  return navidrome;
 }
 
 MainPresenter::~MainPresenter() {
@@ -533,94 +635,11 @@ ServerLoginPanel::State MainPresenter::navidrome_state() const {
 }
 
 void MainPresenter::open_connections(ConnectionsDialog::Tab tab, Gtk::Window* parent) {
-  HdhrPanel::Config hdhr;
-  for (const auto& c : store_.list()) {
-    hdhr.existing_urls.push_back(c.url);
-  }
-  hdhr.guide_consent = settings_.guide_consent;
-  hdhr.on_add = [this](const std::vector<HdhrChannel>& selected,
-                       const std::optional<std::string>& device_base, bool share) {
-    return add_hdhr_channels(selected, device_base, share);
-  };
-  hdhr.discover = hooks_.discover_tuners;
-  hdhr.fetch_lineup = hooks_.fetch_lineup;
-
-  ServerLoginPanel::Config jellyfin;
-  jellyfin.service = "Jellyfin";
-  jellyfin.placeholder = "http://192.168.1.40:8096";
-  jellyfin.purpose = "Sign in to use your Jellyfin library for virtual channels.";
-  jellyfin.state = jellyfin_state();
-  jellyfin.discover = hooks_.discover_jellyfin ? hooks_.discover_jellyfin : [] {
-    std::vector<ConnectionPanel::Server> out;
-    for (const auto& server : discover_jellyfin_servers()) {
-      out.push_back({server.label(), server.address, ""});
-    }
-    return out;
-  };
-  jellyfin.normalize = [](const std::string& url) { return normalize_jellyfin_url(url); };
-  // Written on the panel's worker before it reports success; read on the UI thread.
-  auto jf_signed_in = std::make_shared<JellyfinAuth>();
-  jellyfin.sign_in = [jf_signed_in, device = jellyfin_auth_.device_id](
-                         const std::string& server, const std::string& user,
-                         const std::string& password) {
-    *jf_signed_in = JellyfinClient::sign_in(server, user, password, device);
-  };
-  jellyfin.on_signed_in = [this, jf_signed_in] {
-    apply_jellyfin_auth(*jf_signed_in);
-    return jellyfin_state();
-  };
-  jellyfin.on_sign_out = [this] {
-    const JellyfinAuth old = jellyfin_auth_;
-    bg::run("jf-sign-out", [old] { JellyfinClient(old).sign_out(); });
-    // Keep the address, name and device id so signing in again is quick.
-    JellyfinAuth auth;
-    auth.server_url = old.server_url;
-    auth.server_name = old.server_name;
-    auth.user_name = old.user_name;
-    auth.device_id = old.device_id;
-    TV_LOG_INFO(log::kPresenter, "Signed out of Jellyfin");
-    apply_jellyfin_auth(std::move(auth));
-    return jellyfin_state();
-  };
-
-  ServerLoginPanel::Config navidrome;
-  navidrome.service = "Navidrome";
-  navidrome.placeholder = "http://192.168.1.40:4533";
-  navidrome.purpose = "Sign in to use your Navidrome library for music channels.";
-  navidrome.state = navidrome_state();
-  navidrome.discover = hooks_.discover_navidrome ? hooks_.discover_navidrome : [] {
-    std::vector<ConnectionPanel::Server> out;
-    for (const auto& server : discover_navidrome_servers()) {
-      out.push_back({server.label(), server.address, ""});
-    }
-    return out;
-  };
-  navidrome.normalize = [](const std::string& url) { return normalize_navidrome_url(url); };
-  auto nd_signed_in = std::make_shared<NavidromeAuth>();
-  navidrome.sign_in = [nd_signed_in](const std::string& server, const std::string& user,
-                                     const std::string& password) {
-    *nd_signed_in = NavidromeClient::sign_in(server, user, password);
-  };
-  navidrome.on_signed_in = [this, nd_signed_in] {
-    apply_navidrome_auth(*nd_signed_in);
-    return navidrome_state();
-  };
-  navidrome.on_sign_out = [this] {
-    // Subsonic has no sessions to end: forgetting the token is signing out.
-    NavidromeAuth auth;
-    auth.server_url = navidrome_auth_.server_url;
-    auth.server_name = navidrome_auth_.server_name;
-    auth.user = navidrome_auth_.user;
-    TV_LOG_INFO(log::kPresenter, "Signed out of Navidrome");
-    apply_navidrome_auth(std::move(auth));
-    return navidrome_state();
-  };
-
   static constexpr const char* kTabNames[] = {"HDHomeRun", "Jellyfin", "Navidrome"};
   TV_LOG_INFO(log::kPresenter, "Opened Manage Connections on the {} tab{}",
               kTabNames[static_cast<int>(tab)], parent ? " (from Add Virtual Channel)" : "");
-  ConnectionsDialog dialog(parent ? *parent : static_cast<Gtk::Window&>(window_), std::move(hdhr),
-                           std::move(jellyfin), std::move(navidrome), tab);
+  ConnectionsDialog dialog(parent ? *parent : static_cast<Gtk::Window&>(window_), hdhr_config(),
+                           jellyfin_config(), navidrome_config(), tab);
   dialog.run();
   dialog.hide();
   TV_LOG_DEBUG(log::kPresenter, "Closed Manage Connections");

@@ -58,7 +58,6 @@ class ChannelStore {
   Channel* find_mut(const std::string& channel_id);
   SaveHook save_hook_;
   static std::string new_id();
-  static std::string trim(std::string s);
 };
 
 }  // namespace tv

@@ -1,4 +1,5 @@
 #include "model/jellyfin.hpp"
+#include "util/text.hpp"
 
 #include "infra/log.hpp"
 #include "infra/paths.hpp"
@@ -34,20 +35,6 @@ const HttpService& jellyfin_http_service() {
       "Check the Jellyfin server's logs.",
   };
   return service;
-}
-
-std::string trim(std::string s) {
-  auto not_space = [](unsigned char c) { return !std::isspace(c); };
-  s.erase(s.begin(), std::find_if(s.begin(), s.end(), not_space));
-  s.erase(std::find_if(s.rbegin(), s.rend(), not_space).base(), s.end());
-  return s;
-}
-
-std::string lower(std::string s) {
-  for (char& c : s) {
-    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-  }
-  return s;
 }
 
 /** Strips characters that would break the quoted header syntax. */
@@ -173,7 +160,7 @@ std::string normalize_jellyfin_url(const std::string& input) {
     text = "http://" + text;
   }
   const auto scheme_end = text.find("://");
-  const std::string scheme = lower(text.substr(0, scheme_end));
+  const std::string scheme = to_lower(text.substr(0, scheme_end));
   if (scheme != "http" && scheme != "https") {
     throw JellyfinError("Enter an http:// or https:// address.");
   }

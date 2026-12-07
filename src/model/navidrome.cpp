@@ -1,4 +1,5 @@
 #include "model/navidrome.hpp"
+#include "util/text.hpp"
 
 #include "infra/log.hpp"
 #include "infra/paths.hpp"
@@ -33,20 +34,6 @@ const HttpService& navidrome_http_service() {
       "Check the Navidrome server's logs.",
   };
   return service;
-}
-
-std::string trim(std::string s) {
-  auto not_space = [](unsigned char c) { return !std::isspace(c); };
-  s.erase(s.begin(), std::find_if(s.begin(), s.end(), not_space));
-  s.erase(std::find_if(s.rbegin(), s.rend(), not_space).base(), s.end());
-  return s;
-}
-
-std::string lower(std::string s) {
-  for (char& c : s) {
-    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-  }
-  return s;
 }
 
 std::string str(const json& obj, const char* key) {
@@ -226,7 +213,7 @@ std::string normalize_navidrome_url(const std::string& input) {
     text = "http://" + text;
   }
   const auto scheme_end = text.find("://");
-  const std::string scheme = lower(text.substr(0, scheme_end));
+  const std::string scheme = to_lower(text.substr(0, scheme_end));
   if (scheme != "http" && scheme != "https") {
     throw NavidromeError("Enter an http:// or https:// address.");
   }
@@ -468,7 +455,7 @@ std::vector<NavidromeEntry> NavidromeClient::playlists() const {
     out.push_back(entry_from(v));
   }
   std::sort(out.begin(), out.end(),
-            [](const NavidromeEntry& a, const NavidromeEntry& b) { return lower(a.name) < lower(b.name); });
+            [](const NavidromeEntry& a, const NavidromeEntry& b) { return to_lower(a.name) < to_lower(b.name); });
   return out;
 }
 
@@ -511,7 +498,7 @@ std::vector<NavidromeEntry> NavidromeClient::genres() const {
     }
   }
   std::sort(out.begin(), out.end(),
-            [](const NavidromeEntry& a, const NavidromeEntry& b) { return lower(a.name) < lower(b.name); });
+            [](const NavidromeEntry& a, const NavidromeEntry& b) { return to_lower(a.name) < to_lower(b.name); });
   return out;
 }
 
@@ -531,8 +518,8 @@ std::vector<NavidromeSong> NavidromeClient::album_songs(const std::string& album
 std::vector<NavidromeSong> NavidromeClient::artist_songs(const std::string& artist_id) const {
   auto albums = as_list(child(call("getArtist", "id=" + url_encode(artist_id)), "artist"), "album");
   std::stable_sort(albums.begin(), albums.end(), [](const json& a, const json& b) {
-    return std::make_tuple(number(a, "year", 0), lower(str(a, "name"))) <
-           std::make_tuple(number(b, "year", 0), lower(str(b, "name")));
+    return std::make_tuple(number(a, "year", 0), to_lower(str(a, "name"))) <
+           std::make_tuple(number(b, "year", 0), to_lower(str(b, "name")));
   });
   std::vector<NavidromeSong> out;
   for (const auto& album : albums) {
