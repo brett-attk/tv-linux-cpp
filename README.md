@@ -1,10 +1,12 @@
 # Bun-Bun TV App
 
-GTK 3 + libmpv television front-end for Linux. Plays HDHomeRun-style HTTP
-MPEG-TS streams (for example `http://192.168.1.27:5004/auto/v2.1`).
+Simulate cable/broadcast TV from your media servers. Bun-Bun TV turns your
+Jellyfin and Navidrome libraries into scheduled channels you tune in to like
+real TV and radio, alongside live over-the-air channels from an HDHomeRun
+tuner. A GTK 3 + libmpv app for Linux.
 
-**Version:** see [`VERSION`](VERSION) (current: **0.2.0-beta.1**). Shown in the app under
-**Settings → About**, which also links to this repository:
+**Version:** see [`VERSION`](VERSION) (current: **1.0.0**). Shown in the app under
+**Help → About…**, which also links to this repository:
 https://github.com/brett-attk/tv-linux-cpp
 
 Licensed under the [MIT License](LICENSE).
