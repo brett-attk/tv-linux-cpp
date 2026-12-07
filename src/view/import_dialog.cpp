@@ -2,17 +2,20 @@
 
 #include "infra/background.hpp"
 #include "infra/log.hpp"
+#include "model/hdhr_guide.hpp"
 
 #include <algorithm>
 
 namespace tv {
 
 HdhrImportDialog::HdhrImportDialog(
-    Gtk::Window& parent, const std::vector<std::string>& existing_urls)
+    Gtk::Window& parent, const std::vector<std::string>& existing_urls,
+    std::map<std::string, bool> guide_consent)
     : Gtk::Dialog("Import from HDHomeRun", parent, true),
+      guide_consent_(std::move(guide_consent)),
       status_label_("", Gtk::ALIGN_START) {
   add_button("_Cancel", Gtk::RESPONSE_CANCEL);
-  add_button("Add selected", Gtk::RESPONSE_OK);
+  ok_btn_ = add_button("Add selected", Gtk::RESPONSE_OK);
   set_default_size(480, 520);
   set_default_response(Gtk::RESPONSE_OK);
 
@@ -97,6 +100,38 @@ HdhrImportDialog::HdhrImportDialog(
   list_box_.set_selection_mode(Gtk::SELECTION_NONE);
   scrolled->add(list_box_);
   content->pack_start(*scrolled, Gtk::PACK_EXPAND_WIDGET);
+
+  // Opt-in: the online guide needs the tuner's ID (see show_share_info()).
+  auto* share_row = Gtk::manage(new Gtk::Box(Gtk::ORIENTATION_HORIZONTAL, 6));
+  auto* share_label = Gtk::manage(
+      new Gtk::Label("Share this tuner's device ID to get the TV guide", Gtk::ALIGN_START));
+  share_label->set_ellipsize(Pango::ELLIPSIZE_END);
+  share_info_btn_.set_image_from_icon_name("dialog-information-symbolic",
+                                           Gtk::ICON_SIZE_BUTTON);
+  share_info_btn_.set_relief(Gtk::RELIEF_NONE);
+  share_info_btn_.set_valign(Gtk::ALIGN_CENTER);
+  share_info_btn_.set_tooltip_text("Why is this needed?");
+  share_info_btn_.signal_clicked().connect(
+      sigc::mem_fun(*this, &HdhrImportDialog::show_share_info));
+  share_switch_.set_active(false);
+  share_switch_.set_valign(Gtk::ALIGN_CENTER);
+  // Colours come from the desktop theme. Hide only the switch's I/O marks:
+  // themes like Yaru blank them with `color: transparent`, but where the
+  // switch-on/off icons fail to load GTK draws red "missing image" boxes,
+  // which that rule cannot hide.
+  auto switch_css = Gtk::CssProvider::create();
+  switch_css->load_from_data("switch image { -gtk-icon-transform: scale(0); }");
+  share_switch_.get_style_context()->add_provider(switch_css,
+                                                  GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+  share_switch_.set_tooltip_text(
+      "Send this tuner's guide code to SiliconDust (api.hdhomerun.com) to download "
+      "TV listings for its channels");
+  share_switch_.property_active().signal_changed().connect(
+      [this] { update_ok_sensitivity(); });
+  share_row->pack_start(*share_label, Gtk::PACK_SHRINK);
+  share_row->pack_start(share_info_btn_, Gtk::PACK_SHRINK);
+  share_row->pack_end(share_switch_, Gtk::PACK_SHRINK);
+  content->pack_start(*share_row, Gtk::PACK_SHRINK);
 
   show_all();
   update_ok_sensitivity();
@@ -211,6 +246,8 @@ void HdhrImportDialog::on_fetch_clicked() {
   url_entry_.set_sensitive(false);
   set_status("Fetching lineup…");
   clear_list();
+  device_base_.reset();
+  update_ok_sensitivity();
 
   TV_LOG_DEBUG(log::kHdhr, "Import: fetching lineup from '{}'", url);
   bg::run("hdhr-fetch", [life = life_, url, this] {
@@ -254,6 +291,17 @@ void HdhrImportDialog::on_fetch_ok(const std::vector<HdhrChannel>& channels) {
   fetch_btn_.set_sensitive(true);
   url_entry_.set_sensitive(true);
   channels_ = channels;
+  device_base_.reset();
+  for (const auto& channel : channels_) {
+    if (auto ref = parse_stream_url(channel.url)) {
+      device_base_ = ref->device_base;
+      break;
+    }
+  }
+  // Show the answer already given for this tuner; otherwise keep the toggle.
+  if (device_base_ && guide_consent_.count(*device_base_)) {
+    share_switch_.set_active(guide_consent_.at(*device_base_));
+  }
   populate_list();
   const int already = static_cast<int>(std::count_if(
       channels_.begin(), channels_.end(),
@@ -331,11 +379,42 @@ void HdhrImportDialog::set_all_checks(bool active) {
   update_ok_sensitivity();
 }
 
-void HdhrImportDialog::update_ok_sensitivity() {
-  auto* ok = get_widget_for_response(Gtk::RESPONSE_OK);
-  if (ok) {
-    ok->set_sensitive(!get_selected_channels().empty());
+bool HdhrImportDialog::saved_consent() const {
+  if (!device_base_) {
+    return false;
   }
+  const auto it = guide_consent_.find(*device_base_);
+  return it != guide_consent_.end() && it->second;
+}
+
+void HdhrImportDialog::update_ok_sensitivity() {
+  if (!ok_btn_) {
+    return;
+  }
+  const bool adding = !get_selected_channels().empty();
+  // A tuner already imported can still have its answer changed here.
+  const bool consent_changed = device_base_ && share_device_id() != saved_consent();
+  ok_btn_->set_label(adding || !consent_changed ? "Add selected" : "Save");
+  ok_btn_->set_sensitive(adding || consent_changed);
+}
+
+void HdhrImportDialog::show_share_info() {
+  Gtk::MessageDialog info(*this, "Why share the device ID?", false, Gtk::MESSAGE_INFO,
+                          Gtk::BUTTONS_CLOSE, true);
+  info.set_secondary_text(
+      "HDHomeRun tuners don't store TV listings. To show what's on, this app reads "
+      "the tuner's guide code (its DeviceAuth, which identifies your tuner) and sends "
+      "it to SiliconDust's guide service at api.hdhomerun.com. SiliconDust uses it to "
+      "look up the lineup for your tuner and area, and will see your internet address "
+      "like any website does. Nothing else is sent, and the code is never saved.\n\n"
+      "If you leave this off, live TV still plays and signal levels still work, but "
+      "for this tuner's channels you won't get:\n"
+      "  •  what's on now and next in the channel list\n"
+      "  •  show details (episode title, synopsis) in tooltips and the playback bar\n"
+      "  •  listings in the TV Guide window\n\n"
+      "You can change this later: choose Import from HDHomeRun again, fetch this "
+      "tuner's lineup and flip the switch.");
+  info.run();
 }
 
 std::vector<HdhrChannel> HdhrImportDialog::get_selected_channels() const {

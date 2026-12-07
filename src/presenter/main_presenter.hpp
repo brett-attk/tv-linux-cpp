@@ -56,6 +56,8 @@ class MainPresenter {
   void fullscreen_clicked();
 
  private:
+  /** Saves whether `device_base` may share its ID for the online TV guide. */
+  void set_guide_consent(const std::string& device_base, bool agreed);
   void on_video_realize();
   void reload_list(const std::optional<std::string>& select_id = std::nullopt);
   std::optional<Channel> selected_channel() const;

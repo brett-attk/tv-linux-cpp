@@ -12,6 +12,11 @@ namespace {
 using json = nlohmann::json;
 }  // namespace
 
+bool AppSettings::guide_consent_for(const std::string& device_base) const {
+  const auto it = guide_consent.find(device_base);
+  return it != guide_consent.end() && it->second;
+}
+
 AppSettings AppSettings::load(const fs::path& path_arg) {
   const fs::path path = path_arg.empty() ? Paths::settings_file() : path_arg;
   std::error_code ec;
@@ -43,6 +48,13 @@ AppSettings AppSettings::load(const fs::path& path_arg) {
     AppSettings settings;
     settings.osc_enabled = data.value("osc_enabled", true);
     settings.guide_enabled = data.value("guide_enabled", true);
+    if (const auto it = data.find("guide_consent"); it != data.end() && it->is_object()) {
+      for (const auto& [device, agreed] : it->items()) {
+        if (agreed.is_boolean() && !device.empty()) {
+          settings.guide_consent[device] = agreed.get<bool>();
+        }
+      }
+    }
     TV_LOG_DEBUG(log::kSettings,
                  "Loaded settings from {} (osc_enabled={}, guide_enabled={})",
                  path.string(), settings.osc_enabled, settings.guide_enabled);
@@ -58,7 +70,9 @@ void AppSettings::save(const fs::path& path_arg) const {
   const fs::path path = path_arg.empty() ? Paths::settings_file() : path_arg;
   try {
     fs::create_directories(path.parent_path());
-    json payload{{"osc_enabled", osc_enabled}, {"guide_enabled", guide_enabled}};
+    json payload{{"osc_enabled", osc_enabled},
+                 {"guide_enabled", guide_enabled},
+                 {"guide_consent", guide_consent}};
     const fs::path tmp = path.string() + ".tmp";
     {
       std::ofstream out(tmp);

@@ -5,6 +5,7 @@
 #include "model/hdhr_discover.hpp"
 
 #include <atomic>
+#include <map>
 #include <memory>
 #include <optional>
 #include <set>
@@ -17,11 +18,17 @@ namespace tv {
 
 class HdhrImportDialog : public Gtk::Dialog {
  public:
+  /** `guide_consent`: saved answers per device base URL (see AppSettings). */
   explicit HdhrImportDialog(Gtk::Window& parent,
-                            const std::vector<std::string>& existing_urls = {});
+                            const std::vector<std::string>& existing_urls = {},
+                            std::map<std::string, bool> guide_consent = {});
   ~HdhrImportDialog() override;
 
   std::vector<HdhrChannel> get_selected_channels() const;
+  /** The device whose lineup was fetched ("http://192.168.1.27"), if any. */
+  const std::optional<std::string>& device_base() const { return device_base_; }
+  /** The "share device ID" toggle: may device_base() get the online guide? */
+  bool share_device_id() const { return share_switch_.get_active(); }
 
  private:
   void on_destroyed();
@@ -38,8 +45,13 @@ class HdhrImportDialog : public Gtk::Dialog {
   void on_device_changed();
   /** Sets the one-line status; `details` (or the text) becomes its tooltip. */
   void set_status(const std::string& text, const std::string& details = "");
+  /** Explains what the device ID is shared for, and what is lost without it. */
+  void show_share_info();
+  bool saved_consent() const;
 
   std::set<std::string> existing_urls_;
+  std::map<std::string, bool> guide_consent_;
+  std::optional<std::string> device_base_;
   std::vector<HdhrChannel> channels_;
   std::vector<Gtk::CheckButton*> checks_;
   bool fetching_ = false;
@@ -57,6 +69,9 @@ class HdhrImportDialog : public Gtk::Dialog {
   Gtk::Button select_all_btn_{"Select all"};
   Gtk::Button select_none_btn_{"Select none"};
   Gtk::ListBox list_box_;
+  Gtk::Switch share_switch_;
+  Gtk::Button share_info_btn_;
+  Gtk::Button* ok_btn_ = nullptr;
 };
 
 }  // namespace tv

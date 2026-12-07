@@ -51,9 +51,21 @@ GuideController::~GuideController() {
 std::set<std::string> GuideController::devices() const {
   std::set<std::string> out;
   for (const auto& channel : channels_) {
-    if (auto ref = parse_stream_url(channel.url)) {
-      out.insert(ref->device_base);
+    auto ref = parse_stream_url(channel.url);
+    if (!ref || out.count(ref->device_base)) {
+      continue;
     }
+    if (deps_.may_share_device && !deps_.may_share_device(ref->device_base)) {
+      if (told_no_consent_.insert(ref->device_base).second) {
+        TV_LOG_INFO(log::kHdhr,
+                    "Not downloading the TV guide for {}: sharing its device ID "
+                    "was not allowed",
+                    ref->device_base);
+      }
+      continue;
+    }
+    told_no_consent_.erase(ref->device_base);
+    out.insert(ref->device_base);
   }
   return out;
 }
@@ -92,6 +104,16 @@ void GuideController::refresh_now() {
     return;
   }
   refresh(true);
+}
+
+void GuideController::consent_changed() {
+  if (!enabled_) {
+    return;
+  }
+  // A device just allowed should not wait out a retry from before.
+  last_attempt_.clear();
+  refresh();
+  apply();
 }
 
 void GuideController::refresh(bool force) {

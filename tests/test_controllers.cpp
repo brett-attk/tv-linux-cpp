@@ -124,6 +124,29 @@ TEST_CASE("guide downloads when saved listings no longer cover now", "[controlle
   REQUIRE(h.fetches == 1);
 }
 
+TEST_CASE("guide never downloads for a device without consent", "[controller][guide]") {
+  test::LogCapture logs;
+  GuideHarness h;
+  bool agreed = false;
+  auto deps = h.deps();
+  deps.may_share_device = [&](const std::string& device) {
+    return agreed && device == kDevice;
+  };
+  GuideController guide(std::move(deps), true);
+  guide.set_channels({hdhr("a", "2.1")});
+  test::pump_for(80ms);  // several ticks
+  guide.refresh_now();   // a forced refresh is no exception
+  test::pump_for(40ms);
+  REQUIRE(h.fetches == 0);
+  REQUIRE(h.screen.lines["a"].empty());
+  REQUIRE(logs.contains("sharing its device ID was not allowed"));
+
+  agreed = true;
+  guide.consent_changed();
+  REQUIRE(test::pump_until([&] { return h.screen.lines["a"].rfind("Fresh", 0) == 0; }));
+  REQUIRE(h.fetches == 1);
+}
+
 TEST_CASE("guide download failures wait before retrying", "[controller][guide]") {
   test::LogCapture logs;
   GuideHarness h;

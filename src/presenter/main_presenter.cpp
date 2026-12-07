@@ -38,6 +38,9 @@ MainPresenter::MainPresenter(MainWindow& window)
   window_.channels().set_rebuild_handler([this] { rebuild_schedule(); });
   // Controllers only ever call these on the UI thread.
   auto guide_deps = GuideController::default_deps();
+  guide_deps.may_share_device = [this](const std::string& device_base) {
+    return settings_.guide_consent_for(device_base);
+  };
   guide_deps.show_channel = [this](const std::string& id, const std::string& line,
                                    const std::string& tooltip) {
     window_.channels().set_guide_info(id, line, tooltip);
@@ -379,11 +382,14 @@ void MainPresenter::import_channels() {
   for (const auto& c : store_.list()) {
     urls.push_back(c.url);
   }
-  HdhrImportDialog dialog(window_, urls);
+  HdhrImportDialog dialog(window_, urls, settings_.guide_consent);
   const int response = dialog.run();
   auto selected = response == Gtk::RESPONSE_OK ? dialog.get_selected_channels()
                                                : std::vector<HdhrChannel>{};
   dialog.hide();
+  if (response == Gtk::RESPONSE_OK && dialog.device_base()) {
+    set_guide_consent(*dialog.device_base(), dialog.share_device_id());
+  }
   if (selected.empty()) {
     TV_LOG_DEBUG(log::kPresenter, "Import dialog closed without a selection");
     return;
@@ -407,6 +413,25 @@ void MainPresenter::import_channels() {
   TV_LOG_INFO(log::kPresenter, "Imported {} HDHomeRun channel(s)",
               selected.size());
   reload_list(result);
+}
+
+void MainPresenter::set_guide_consent(const std::string& device_base, bool agreed) {
+  const auto it = settings_.guide_consent.find(device_base);
+  if (it != settings_.guide_consent.end() && it->second == agreed) {
+    return;
+  }
+  settings_.guide_consent[device_base] = agreed;
+  TV_LOG_INFO(log::kPresenter, "Sharing the device ID of {} for the TV guide: {}",
+              device_base, agreed ? "allowed" : "not allowed");
+  try {
+    settings_.save();
+  } catch (const std::exception& exc) {
+    TV_LOG_ERROR(log::kPresenter, "Failed to persist guide consent: {}",
+                 log::describe(exc));
+    window_.show_error("Could not save settings: " + std::string(exc.what()) +
+                       "\nDetails: " + log::file_path().string());
+  }
+  guide_->consent_changed();
 }
 
 void MainPresenter::edit_channel() {

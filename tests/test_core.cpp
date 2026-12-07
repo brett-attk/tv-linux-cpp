@@ -341,6 +341,30 @@ TEST_CASE("settings keep guide_enabled and survive bad files", "[settings]") {
   fs::remove_all(tmp);
 }
 
+TEST_CASE("settings keep guide consent per device, off by default", "[settings]") {
+  const auto tmp = fs::temp_directory_path() / "tv-cpp-test-settings-consent";
+  fs::remove_all(tmp);
+  fs::create_directories(tmp);
+  const auto path = tmp / "settings.json";
+
+  tv::AppSettings settings;
+  REQUIRE_FALSE(settings.guide_consent_for("http://192.168.1.27"));
+  settings.guide_consent["http://192.168.1.27"] = true;
+  settings.guide_consent["http://192.168.1.28"] = false;
+  settings.save(path);
+  const auto loaded = tv::AppSettings::load(path);
+  REQUIRE(loaded.guide_consent_for("http://192.168.1.27"));
+  REQUIRE_FALSE(loaded.guide_consent_for("http://192.168.1.28"));
+  REQUIRE_FALSE(loaded.guide_consent_for("http://192.168.1.29"));  // never asked
+
+  // Older files have no answers; junk values are ignored.
+  { std::ofstream(path) << R"({"guide_consent": {"http://a": "yes", "http://b": true}})"; }
+  const auto messy = tv::AppSettings::load(path);
+  REQUIRE_FALSE(messy.guide_consent_for("http://a"));
+  REQUIRE(messy.guide_consent_for("http://b"));
+  fs::remove_all(tmp);
+}
+
 TEST_CASE("channel store loads legacy and messy files", "[store]") {
   const auto tmp = fs::temp_directory_path() / "tv-cpp-test-store-messy";
   fs::remove_all(tmp);
